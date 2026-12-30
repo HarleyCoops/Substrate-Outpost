@@ -24,7 +24,7 @@ from prime_sandboxes import (
 from prime_sandboxes.models import VolumeMount
 
 from bundle import pack
-from common import check, digest, save
+from common import check, digest, engine_sha, save
 from outpost_tools import HOSTS
 from outpost_tools import PROFILE as TOOL_PROFILE
 from workspace import label
@@ -322,6 +322,7 @@ def exchange(client, sid, root, job, source=None, *, interactive=False):
 
 
 def supervise(client, settings, paid):
+    pin = engine_sha()
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / "supervisor.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -374,6 +375,7 @@ def supervise(client, settings, paid):
             setup(client, sid, out)
             start = (
                 f"cd {REMOTE} || exit 1; umask 077; "
+                f"export OUTPOST_ENGINE_SHA256={pin}; "
                 + RUN
                 + ' >host.log 2>&1; code=$?; echo "$code" >exitcode; exit "$code"'
             )
@@ -467,7 +469,7 @@ def submit(client, sid, root, args):
     """Submit a session command to a checked lease and keep local receipts."""
     session = label(args.session)
     if args.cmd == "chat":
-        from chat import chat
+        from workspace_chat import chat
 
         def send_message(message):
             with (root / "submit.lock").open("a") as lock:

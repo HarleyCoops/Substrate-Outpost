@@ -1,4 +1,4 @@
 #!/bin/bash
 set -eu
 cd -- "$(dirname -- "$0")"
-exec ./pa/python/bin/python3.12 -SBu chat.py "$@"
+exec ./pa/python/bin/python3.12 -SBu workspace_chat.py "$@"

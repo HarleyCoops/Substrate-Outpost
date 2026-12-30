@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -7,6 +8,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import common
 import controller as c
 import live
 
@@ -38,12 +40,35 @@ class Live(unittest.TestCase):
             "state": "ready",
             "gguf_sha": live.SHA,
             "agent_sha": live.X64,
-            "engine_sha": live.ENGINE_SHA,
+            "engine_sha": common.engine_sha(),
             "slices": 34223,
         }
         self.hashes = "\n".join(
             live.digest(live.ROOT / name) + "  " + name for name in live.WORKER_FILES
         )
+
+    def test_daemon_pin(self):
+        with patch.dict(os.environ):
+            os.environ.pop("OUTPOST_ENGINE_SHA256", None)
+            self.assertEqual(common.engine_sha(), common.ENGINE_SHA)
+            for pin in ("", "X" * 64, "a" * 63, "a" * 64 + "\n", "x; echo bad"):
+                os.environ["OUTPOST_ENGINE_SHA256"] = pin
+                with self.assertRaisesRegex(ValueError, "OUTPOST_ENGINE_SHA256"):
+                    c.supervise(self.client, {}, True)
+            self.client.create.assert_not_called()
+
+    @patch("controller.command")
+    def test_connect_with_explicit_pin(self, command):
+        pin = "a" * 64
+        with patch.dict(os.environ, OUTPOST_ENGINE_SHA256=pin):
+            command.return_value = json.dumps(self.status | {"engine_sha": "b" * 64})
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                live.inspect_worker(self.client, "sample")
+            command.side_effect = [
+                json.dumps(self.status | {"engine_sha": pin}),
+                self.hashes,
+            ]
+            live.inspect_worker(self.client, "sample")
 
     def test_client_cannot_start_or_stop(self):
         with redirect_stderr(io.StringIO()):

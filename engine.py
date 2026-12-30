@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from common import ENGINE_SHA, GGUF, SHA, SIZE, check, digest, rate, save
+from common import GGUF, SHA, SIZE, check, digest, engine_sha, rate, save
 
 
 def stage(source, dest, size):
@@ -153,7 +153,7 @@ def run():
     binary = Path("/traces/bin/i4-gpu-daemon-sm120")
     shutil.copyfile(binary, "daemon")
     os.chmod("daemon", 0o700)
-    check(digest(Path("daemon")) == ENGINE_SHA, "engine mismatch")
+    check(digest(Path("daemon")) == engine_sha(), "engine mismatch")
     check(digest(Path("pa/prime-agent")) == harness.X64, "agent mismatch")
     version = subprocess.check_output(
         ["./pa/prime-agent", "--version"], text=True

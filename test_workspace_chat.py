@@ -5,7 +5,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-import chat
+import workspace_chat as chat
 import controller
 from outpost_tools import HOSTS, PROFILE, adapter, discovered, execute
 
