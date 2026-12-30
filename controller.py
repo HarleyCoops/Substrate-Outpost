@@ -28,6 +28,7 @@ from workspace import label
 
 REMOTE = "/workspace/outpost"
 GPU = "RTX_PRO_6000B_96GB"
+NAME = os.environ.get("OUTPOST_NAME", "substrate-outpost")
 STATE = Path(
     os.environ.get("OUTPOST_STATE", Path.home() / ".local/state/substrate-outpost")
 )
@@ -41,14 +42,14 @@ RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; 
 
 def request(profile):
     return CreateSandboxRequest(
-        name="substrate-outpost",
+        name=profile.get("name") or NAME,
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
         disk_size_gb=110,
         gpu_type="RTX_PRO_6000",
         gpu_count=1,
-        spot=True,
+        spot=profile.get("spot", True),
         timeout_minutes=300,
         # Prime represents unrestricted egress as an empty denylist.
         network_denylist=[],
@@ -156,6 +157,9 @@ def cli(argv=None, *, live=False):
         prog="outpost-live" if live else "outpost",
         description="Connect to one running personal Outpost." if live else __doc__,
     )
+    if live:
+        parser.add_argument("--name", default=NAME, help="sandbox name to connect to")
+        parser.add_argument("--sandbox", help="explicit sandbox ID")
     subs = parser.add_subparsers(dest="cmd")
     parser.set_defaults(cmd="status")
     if not live:
@@ -169,11 +173,23 @@ def cli(argv=None, *, live=False):
         )
         subs.add_parser("stop")
     subs.add_parser("status")
-    for name in ("sync", "ask", "clone", "restore", "fetch"):
+    for name in ("sync", "ask", "raw", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
         p.add_argument("session", type=label)
-        if name == "ask":
+        if name in ("ask", "raw"):
             p.add_argument("prompt", help="use - for stdin")
+            p.add_argument(
+                "--thinking",
+                choices=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+            )
+            p.add_argument("--timeout", type=int, default=1200)
+        if name == "ask":
+            p.add_argument(
+                "--subagent-effort",
+                choices=("off", "low", "medium", "high"),
+            )
+        if name == "raw":
+            p.add_argument("--max-new-tokens", type=int, default=512)
         if name == "clone":
             p.add_argument("repo")
             p.add_argument("commit")
@@ -211,10 +227,18 @@ def setup(client, sid, out):
     print(command(client, sid, cmd), flush=True)
 
 
-def check_lease(client, sid):
+def check_lease(client, sid, expected_name=None):
     state = client.get(sid)
+    valid_name = (
+        state.name == expected_name
+        if expected_name
+        else (
+            state.name == "substrate-outpost"
+            or state.name.startswith("substrate-outpost-")
+        )
+    )
     check(
-        state.name == "substrate-outpost"
+        valid_name
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)
@@ -245,7 +269,7 @@ def upload(client, sid, file, remote):
     )
 
 
-def exchange(client, sid, root, job, source=None):
+def exchange(client, sid, root, job, source=None, wait_s=1380):
     ident = secrets.token_hex(12)
     folder = root / "requests" / ident
     folder.mkdir(parents=True)
@@ -256,7 +280,7 @@ def exchange(client, sid, root, job, source=None):
     save(folder / "request.json", job)
     client.upload_file(sid, prefix + ".in", str(folder / "request.json"), timeout=40)
     command(client, sid, f"cd {REMOTE} && mv {prefix}.in {prefix}.request")
-    end = time.monotonic() + 780
+    end = time.monotonic() + wait_s
     while time.monotonic() < end:
         result = command(
             client, sid, f"if test -f {prefix}.result; then printf done;fi"
@@ -338,10 +362,24 @@ def supervise(client, settings, paid):
             client.wait_for_creation(
                 sid, max_attempts=100, image_build_timeout_seconds=480
             )
-            check_lease(client, sid)
+            check_lease(client, sid, expected_name=req.name)
             setup(client, sid, out)
+            env_parts = []
+            for key, var in (
+                ("context", "OUTPOST_CONTEXT"),
+                ("slots", "OUTPOST_SLOTS"),
+                ("kv_type", "OUTPOST_KV_TYPE"),
+                ("max_tokens", "OUTPOST_MAX_TOKENS"),
+                ("thinking", "OUTPOST_THINKING"),
+                ("subagent_effort", "OUTPOST_SUBAGENT_EFFORT"),
+                ("api_port", "OUTPOST_API_PORT"),
+            ):
+                if key in settings and settings[key] is not None:
+                    env_parts.append(f"{var}={settings[key]}")
+            env_prefix = ("export " + " ".join(env_parts) + "; ") if env_parts else ""
             start = (
                 f"cd {REMOTE} || exit 1; umask 077; "
+                + env_prefix
                 + RUN
                 + ' >host.log 2>&1; code=$?; echo "$code" >exitcode; exit "$code"'
             )
@@ -369,6 +407,10 @@ def supervise(client, settings, paid):
                     client.download_file(
                         sid, REMOTE + "/host.log", str(out / "host.log"), timeout=20
                     )
+                    with contextlib.suppress(Exception):
+                        client.download_file(
+                            sid, REMOTE + "/engine.log", str(out / "engine.log"), timeout=20
+                        )
                     raise RuntimeError(
                         "worker exited unexpectedly; inspect private host.log"
                     )
@@ -439,11 +481,21 @@ def submit(client, sid, root, args):
             "not ready",
         )
         source = None
-        if args.cmd == "ask":
+        if args.cmd in ("ask", "raw"):
             import sys
 
-            job["prompt"] = sys.stdin.read(6001) if args.prompt == "-" else args.prompt
-            check(0 < len(job["prompt"]) <= 6000, "prompt size")
+            job["prompt"] = (
+                sys.stdin.read(200001) if args.prompt == "-" else args.prompt
+            )
+            check(0 < len(job["prompt"]) <= 200000, "prompt size")
+            if getattr(args, "thinking", None):
+                job["thinking"] = args.thinking
+            if getattr(args, "subagent_effort", None):
+                job["subagent_effort"] = args.subagent_effort
+            if getattr(args, "timeout", 1200) != 1200:
+                job["timeout"] = args.timeout
+            if args.cmd == "raw" and getattr(args, "max_new_tokens", 512) != 512:
+                job["max_new_tokens"] = args.max_new_tokens
         elif args.cmd == "clone":
             source = Path(td) / "repo.tgz"
             repository(args.repo, args.commit, source)
@@ -458,7 +510,7 @@ def submit(client, sid, root, args):
             backup = exchange(client, sid, root, {"session": session, "action": "sync"})
             print("Checkpoint:", backup["local"])
         if args.cmd == "ask" and not reply["verified"]:
-            raise SystemExit("one or more tool calls failed")
+            raise SystemExit("agent run did not complete with a verified answer")
 
 
 if __name__ == "__main__":

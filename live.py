@@ -11,7 +11,7 @@ from common import ENGINE_SHA, SHA, check, digest
 from harness import X64
 
 
-def discover(client):
+def discover(client, name="substrate-outpost"):
     candidates = []
     cursor = None
     seen = set()
@@ -20,7 +20,7 @@ def discover(client):
         candidates.extend(
             s.id
             for s in page.sandboxes
-            if s.name == "substrate-outpost" and s.status.upper() == "RUNNING"
+            if s.name == name and s.status.upper() == "RUNNING"
         )
         if not page.has_next:
             break
@@ -29,13 +29,13 @@ def discover(client):
         seen.add(cursor)
     check(
         len(candidates) == 1,
-        f"expected one running personal Outpost, found {len(candidates)}",
+        f"expected one running personal Outpost ({name}), found {len(candidates)}",
     )
     return candidates[0]
 
 
-def inspect_worker(client, sid):
-    c.check_lease(client, sid)
+def inspect_worker(client, sid, expected_name=None):
+    c.check_lease(client, sid, expected_name=expected_name)
     status = json.loads(
         c.command(
             client,
@@ -73,8 +73,9 @@ def main(argv=None):
         "run prime login and select your personal account",
     )
     client = c.SandboxClient(api)
-    sid = discover(client)
-    status = inspect_worker(client, sid)
+    sid = args.sandbox if getattr(args, "sandbox", None) else discover(client, args.name)
+    expected = None if getattr(args, "sandbox", None) else args.name
+    status = inspect_worker(client, sid, expected_name=expected)
     if args.cmd == "status":
         print(json.dumps(status, indent=2))
         return

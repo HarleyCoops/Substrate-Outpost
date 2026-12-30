@@ -3,52 +3,28 @@
 import hashlib
 import io
 import json
-import struct
 import tarfile
 import zipfile
 from pathlib import Path
 
-from common import BIND, GGUF, SIZE, check, digest
+from common import check, digest, store_ranges
 from harness import X64
+from intellect4 import TOKENIZER_SHA
 
 ROOT = Path(__file__).resolve().parent
-WORKER_FILES = ("common.py", "harness.py", "workspace.py", "station.py", "engine.py")
+WORKER_FILES = (
+    "common.py",
+    "intellect4.py",
+    "batches.py",
+    "harness.py",
+    "workspace.py",
+    "station.py",
+    "engine.py",
+)
 
 
 def ranges(path):
-    with path.open("rb") as f:
-        head = f.read(4096)
-        check(head[:8] == b"SUBI4ST\0", "wrong magic")
-        _, offset, length = struct.unpack_from("<3Q", head, 16)
-        check(offset >= 4096 and 0 < length < 64 * 1024 * 1024, "bad manifest bounds")
-        f.seek(offset)
-        raw = f.read(length)
-    check(hashlib.sha256(raw).digest() == head[256:288], "damaged manifest")
-    meta = json.loads(raw)
-    (source,) = meta["source_gguf_files"]
-    check(isinstance(meta, dict), "model metadata")
-    check(
-        head[256:288].hex() == BIND
-        and source["size_bytes"] == SIZE
-        and source["name"] == GGUF,
-        "unexpected source GGUF",
-    )
-    check(
-        len(meta["tensors"]) == 34223 and meta["hparams"]["n_layers"] == 43,
-        "wrong build",
-    )
-    rows = sorted(
-        (t["source_file_offset"], t["length"], t["sha256"]) for t in meta["tensors"]
-    )
-    end = 0
-    for offset, length, h in rows:
-        check(
-            offset >= end and length > 0 and len(bytes.fromhex(h)) == 32,
-            "invalid range",
-        )
-        end = offset + length
-    check(end == source["size_bytes"], "source size mismatch")
-    return rows
+    return store_ranges(path)
 
 
 def prime_runtime(add, folder):
@@ -61,18 +37,30 @@ def prime_runtime(add, folder):
     site = "pa/python/lib/python3.12/site-packages/"
     with tarfile.open(archive) as f:
         for m in f:
-            if m.isfile() and (
-                m.name == "prime-agent" or m.name.startswith("prime-agent-runtime/")
+            if not m.isfile():
+                continue
+            name = m.name
+            if (
+                name == "prime-agent"
+                or name.startswith(("prime-agent-runtime/", "skills/", "export-html/"))
+                or name in ("mcp-services.bundled.json", "models.bundled.json", "photon_rs_bg.wasm")
             ):
                 data = f.extractfile(m).read()
-                if m.name == "prime-agent":
+                if name == "prime-agent":
                     check(hashlib.sha256(data).hexdigest() == X64, "binary pin")
-                add("pa/" + m.name, data, m.name == "prime-agent")
-                if m.name.startswith("prime-agent-runtime/src/rlm/"):
-                    add(site + m.name.removeprefix("prime-agent-runtime/src/"), data)
+                add("pa/" + name, data, name == "prime-agent")
+                if name.startswith("prime-agent-runtime/src/rlm/"):
+                    add(site + name.removeprefix("prime-agent-runtime/src/"), data)
+                elif name.startswith("skills/") and "/src/" in name:
+                    rel = name.split("/src/", 1)[1]
+                    if rel and not rel.startswith("tests/"):
+                        add(site + rel, data)
     python = folder / "standalone/cpython-3.12.13-linux-x86_64-gnu"
     for name in ["bin/python3.12", "lib/libpython3.12.so.1.0"]:
         add("pa/python/" + name, (python / name).read_bytes(), True)
+    py_shim = b'#!/bin/sh\nexec "$(dirname "$0")/python3.12" "$@"\n'
+    for alias in ("python", "python3"):
+        add("pa/python/bin/" + alias, py_shim, True)
     for tree, base in [
         (python / "lib/python3.12", "pa/python/lib/python3.12/"),
         (folder / "pydeps", site),
@@ -115,17 +103,17 @@ def pack(out, profile):
 
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
-        tok = Path(profile["tokenizer"])
-        check(
-            digest(tok)
-            == "d530214eb867f380ca0f76c1f2064439b4b1bd6e5056cbff1100fb4088b695ac",
-            "tokenizer pin",
-        )
-        add("tokenizer.json", tok.read_bytes())
-        add(
-            "ranges.json",
-            json.dumps(ranges(Path(profile["store"])), separators=(",", ":")).encode(),
-        )
+        tok_cfg = profile.get("tokenizer")
+        if tok_cfg and tok_cfg != "volume":
+            tok = Path(tok_cfg)
+            check(digest(tok) == TOKENIZER_SHA, "tokenizer pin")
+            add("tokenizer.json", tok.read_bytes())
+        store_cfg = profile.get("store")
+        if store_cfg and store_cfg != "volume":
+            add(
+                "ranges.json",
+                json.dumps(ranges(Path(store_cfg)), separators=(",", ":")).encode(),
+            )
         prime_runtime(add, Path(profile["runtime"]))
         wheel = Path(profile["tokenizers_wheel"])
         check(

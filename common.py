@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import struct
 from pathlib import Path
 
 GGUF = "intellect-4-i4-iq1s-q8.gguf"
@@ -21,6 +22,42 @@ def check(condition, message):
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def store_ranges(path):
+    with Path(path).open("rb") as f:
+        head = f.read(4096)
+        check(head[:8] == b"SUBI4ST\0", "wrong magic")
+        _, offset, length = struct.unpack_from("<3Q", head, 16)
+        check(offset >= 4096 and 0 < length < 64 * 1024 * 1024, "bad manifest bounds")
+        f.seek(offset)
+        raw = f.read(length)
+    check(hashlib.sha256(raw).digest() == head[256:288], "damaged manifest")
+    meta = json.loads(raw)
+    (source,) = meta["source_gguf_files"]
+    check(isinstance(meta, dict), "model metadata")
+    check(
+        head[256:288].hex() == BIND
+        and source["size_bytes"] == SIZE
+        and source["name"] == GGUF,
+        "unexpected source GGUF",
+    )
+    check(
+        len(meta["tensors"]) == 34223 and meta["hparams"]["n_layers"] == 43,
+        "wrong build",
+    )
+    rows = sorted(
+        (t["source_file_offset"], t["length"], t["sha256"]) for t in meta["tensors"]
+    )
+    end = 0
+    for offset, length, h in rows:
+        check(
+            offset >= end and length > 0 and len(bytes.fromhex(h)) == 32,
+            "invalid range",
+        )
+        end = offset + length
+    check(end == source["size_bytes"], "source size mismatch")
+    return rows
 
 
 def rate(count, ms):

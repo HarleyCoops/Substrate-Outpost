@@ -11,7 +11,17 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from common import ENGINE_SHA, GGUF, SHA, SIZE, check, digest, rate, save
+from common import (
+    ENGINE_SHA,
+    GGUF,
+    SHA,
+    SIZE,
+    check,
+    digest,
+    rate,
+    save,
+    store_ranges,
+)
 
 
 def stage(source, dest, size):
@@ -128,26 +138,39 @@ def stage_verify():
         Path("model.incoming").replace(path)
     staged = time.monotonic()
     print("Weights staged", staged - start, flush=True)
-    rows = json.loads(Path("ranges.json").read_bytes())
+    ranges_path = Path("ranges.json")
+    if not ranges_path.is_file():
+        store_path = Path("/weights/final/intellect-4-i4-iq1s-q8.store")
+        check(store_path.is_file(), "missing ranges.json and mounted SUBI4ST store")
+        rows = store_ranges(store_path)
+        ranges_path.write_text(json.dumps(rows, separators=(",", ":")))
+    else:
+        rows = json.loads(ranges_path.read_bytes())
     check(verify(path, rows, SHA) == 34223, "wrong slice count")
     return {
         "stage_s": staged - start,
         "verify_s": time.monotonic() - staged,
         "slices": len(rows),
         "gguf_sha": SHA,
-        "ranges_sha": digest(Path("ranges.json")),
+        "ranges_sha": digest(ranges_path),
     }
 
 
 def run():
     os.umask(0o077)
-    from harness import tokenizer
+    import harness
+    from batches import CONTEXT, SLOTS, Batcher
+    from harness import DEFAULT_MAX_TOKENS, MODEL, PROVIDER, OpenAIServer, tokenizer, write_models_config
+    from station import serve
 
-    tok = tokenizer(Path("tokenizer.json"))
+    tok_path = Path("tokenizer.json")
+    if not tok_path.is_file():
+        mounted_tok = Path("/traces/tokenizer/tokenizer.json")
+        check(mounted_tok.is_file(), "missing tokenizer.json")
+        shutil.copyfile(mounted_tok, tok_path)
+    tok = tokenizer(tok_path)
     before = device()
     print("GPU", before, flush=True)
-    import harness
-    from station import serve
 
     binary = Path("/traces/bin/i4-gpu-daemon-sm120")
     shutil.copyfile(binary, "daemon")
@@ -162,6 +185,9 @@ def run():
     report = stage_verify()
     report.update(agent=version, agent_sha=harness.X64)
     save("status.json", dict(report, state="loading"))
+    kv_type = os.environ.get("OUTPOST_KV_TYPE", "f32")
+    batch_size = os.environ.get("OUTPOST_BATCH", "2048")
+    ubatch_size = os.environ.get("OUTPOST_UBATCH", "512")
     cmd = [
         "./daemon",
         "-m",
@@ -170,15 +196,15 @@ def run():
         "999",
         "--no-mmap",
         "--kv-type",
-        "f32",
+        kv_type,
         "-c",
-        "8192",
+        str(CONTEXT * SLOTS),
         "-b",
-        "512",
+        str(batch_size),
         "-ub",
-        "512",
+        str(ubatch_size),
         "--n-seq-max",
-        "1",
+        str(SLOTS),
         "-t",
         "8",
     ]
@@ -224,30 +250,52 @@ def run():
                 placement=placement,
                 engine_sha=digest(Path("daemon")),
                 track2=True,
+                kv_type=kv_type,
                 load_ms=banner["load_ms"],
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
             rpc(cmd="set_tracing", enabled=False)
 
-            def generate(p, cap, fixed):
-                check(0 < len(p) <= 8192 - cap, "context limit")
-                rpc(cmd="clear_seq", seq_id=-1)
-                extra = {"ignore_eos": True} if fixed else {"stop_tokens": [128016, 1]}
-                out = rpc(
-                    cmd="generate",
-                    seq_id=0,
-                    pos_start=0,
-                    clear_seq=True,
-                    prompt_tokens=p,
-                    max_new_tokens=cap,
-                    trace_out="",
-                    trace_format="bin",
-                    **extra,
+            api_port = int(os.environ.get("OUTPOST_API_PORT", "0"))
+            with (
+                Batcher(rpc, slots=SLOTS, context=CONTEXT) as generate,
+                OpenAIServer(
+                    tok,
+                    generate,
+                    port=api_port,
+                    context=CONTEXT,
+                    max_tokens=DEFAULT_MAX_TOKENS,
+                ) as server,
+            ):
+                save(
+                    "openai.json",
+                    {
+                        "base_url": server.base_url,
+                        "api_key": server.api_key,
+                        "model": MODEL,
+                        "provider": PROVIDER,
+                        "context": CONTEXT,
+                        "max_tokens": server.max_tokens,
+                        "slots": SLOTS,
+                    },
                 )
-                return out["generated_tokens"], timing(out, p, cap, fixed)
-
-            serve(tok, generate, report)
+                write_models_config(
+                    Path.cwd() / "home/.prime/agent",
+                    server.base_url,
+                    server.api_key,
+                    context=CONTEXT,
+                    max_tokens=server.max_tokens,
+                )
+                report["api_port"] = server.port
+                serve(
+                    tok,
+                    generate,
+                    report,
+                    slots=SLOTS,
+                    server=server,
+                    context=CONTEXT,
+                )
             rpc(cmd="quit")
             check(proc.wait(timeout=30) == 0, "daemon exit")
         finally:
