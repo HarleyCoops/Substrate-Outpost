@@ -1,6 +1,6 @@
 # Collect Outpost trajectories
 
-The collector runs on a Linux controller and follows one existing Prime lease. It uses the worker's Python interpreter to read retained Prime Agent events, then downloads a checksum-verified projection. It does not start a GPU, restart the model, change the network policy or install credentials on the worker.
+The collector runs on a Linux controller and follows selected existing Prime leases. It uses each worker's Python interpreter to read retained Prime Agent events, then downloads a checksum-verified projection. It does not start a GPU, restart the model, change the network policy or install credentials on the worker.
 
 ## Start collecting
 
@@ -17,7 +17,18 @@ repo="YOUR_HF_USERNAME/Substrate-Outpost-Trajectories"
 ./outpost-traces watch "$repo" --interval 90
 ```
 
-`collect` works without a Hugging Face or Codex login. `watch` captures new events, labels previously unseen error patterns with Codex and publishes changes. It creates a private dataset in your personal namespace. Keep the process and controller running. A watch follows the sandbox ID it discovered at startup for at most five hours. Start it again after a new lease or controller restart.
+`collect` works without a Hugging Face or Codex login. `watch` captures new events, labels previously unseen error patterns with Codex and publishes changes. It creates a private dataset in your personal namespace. Keep the process and controller running. A watch follows the sandbox IDs it discovered at startup for at most five hours. Start it again after a new lease or controller restart.
+
+### Include SSH chats on YOLO
+
+The default target is `substrate-outpost`. For YOLO alone, add `--worker substrate-outpost-yolo` to `collect` or `watch`. To collect from **both** running workers, use a single watcher with both names. If switching from an existing watcher, use `./outpost-traces stop` and wait until `status` shows `active` is false before starting its replacement.
+
+```bash
+./outpost-traces watch "$repo" --interval 90 \
+  --worker substrate-outpost --worker substrate-outpost-yolo
+```
+
+The watcher includes retained turns from **all sessions** on each selected worker, including `outpost chat`. A session with the same name on two workers receives two separate pseudonyms. If one lease ends, collection continues on the other. Look under `watch.workers` in `./outpost-traces status` to see which workers are reporting. Closing chat leaves the controller watcher running. The private Hub receives metadata automatically. Chat text requires individual approval for training.
 
 Use another terminal for `./outpost-traces status`. Check the last poll time, revision, pending streams and invalid records. On a transient failure the collector preserves downloaded data and retries on the next poll. Access to Codex and Hugging Face uses your respective accounts. Stop only the collector with `./outpost-traces stop`. Check the last poll before ending a lease. A spot eviction can lose events created since the previous poll.
 

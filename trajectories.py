@@ -12,6 +12,7 @@ from pathlib import Path
 import trace_dataset as dataset
 import trace_store as store
 from common import check, save
+from controller import DEFAULT_WORKER, WORKERS
 from trace_decisions import cached, classify, signal
 
 
@@ -41,26 +42,41 @@ def revision_inputs(folder):
     )
 
 
-def watch(repo, interval):
-    """Follow only the current lease. Retry transient failures on the next tick."""
+def poll(connections):
+    """Retire ended leases independently. Never rediscover or replace a lease."""
+    reports = {}
+    counts = Counter(written=0, pending=0, invalid=0)
+    for worker, (client, sid) in list(connections.items()):
+        try:
+            status = client.get(sid).status.upper()
+            if status in {"TERMINATED", "ERROR", "TIMEOUT", "PREEMPTED"}:
+                del connections[worker]
+                reports[worker] = {"status": "stopped"}
+                continue
+            result = store.collect((client, sid), worker)
+            counts.update(result)
+            reports[worker] = {"status": "watching", **result}
+        except Exception as exc:  # noqa: BLE001 - isolate failures by lease
+            reports[worker] = {"status": "retrying", "error": type(exc).__name__}
+    return {"workers": reports, **counts}
+
+
+def watch(repo, interval, workers):
+    """Follow the selected leases with one archive and one publisher."""
     check(interval >= 30, "minimum collection interval is 30 seconds")
     folder = store.home()
     stop = folder / "stop"
     with (folder / "watch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stop.unlink(missing_ok=True)
-        client, sid = store.connect()
+        connections = {name: store.connect(name) for name in dict.fromkeys(workers)}
         deadline = time.monotonic() + 300 * 60
         published = None
         commit = None
         while not stop.exists() and time.monotonic() < deadline:
             state = {"time": int(time.time()), "pid": os.getpid(), "repo": repo}
             try:
-                status = client.get(sid).status.upper()
-                if status in {"TERMINATED", "ERROR", "TIMEOUT", "PREEMPTED"}:
-                    break
-                result = store.collect((client, sid))
-                state.update(result)
+                state.update(poll(connections))
                 current = revision_inputs(folder)
                 if current != published:
                     rows = list(store.records())
@@ -68,12 +84,19 @@ def watch(repo, interval):
                         classify(rows)
                         commit = dataset.publish(rows, repo)
                     published = current
-                state.update(revision=commit, status="watching")
+                retry = any(
+                    r["status"] == "retrying" for r in state["workers"].values()
+                )
+                state.update(
+                    revision=commit, status="retrying" if retry else "watching"
+                )
             except Exception as exc:  # noqa: BLE001 - isolate one polling cycle
                 # The archive remains usable if classification or upload fails.
                 state.update(status="retrying", error=type(exc).__name__)
             save(folder / "watch.json", state)
             print(json.dumps(state), flush=True)
+            if not connections and state["status"] == "watching":
+                break
             for _ in range(interval):
                 if stop.exists():
                     break
@@ -88,9 +111,10 @@ def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="outpost-traces", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser(
+    collect = sub.add_parser(
         "collect", help="download newly completed events from a running worker"
     )
+    collect.add_argument("--worker", choices=WORKERS, default=DEFAULT_WORKER)
     sub.add_parser(
         "status", help="count private records, labels and training approvals"
     )
@@ -109,16 +133,22 @@ def main(argv=None):
         cmd.add_argument("repo", help="Hugging Face owner/dataset")
         if name == "watch":
             cmd.add_argument("--interval", type=int, default=120)
+            cmd.add_argument(
+                "--worker",
+                choices=WORKERS,
+                action="append",
+                help="repeat for multiple leases (default: substrate-outpost)",
+            )
         if name == "export":
             cmd.add_argument("folder", type=Path, help="new local export directory")
     args = parser.parse_args(argv)
     if args.command == "watch":
-        return watch(args.repo, args.interval)
+        return watch(args.repo, args.interval, args.worker or [DEFAULT_WORKER])
     if args.command == "stop":
         (store.home() / "stop").touch()
         return
     if args.command == "collect":
-        print(json.dumps(store.collect()))
+        print(json.dumps(store.collect(worker=args.worker)))
         return
     rows = list(store.records())
     if args.command == "status":

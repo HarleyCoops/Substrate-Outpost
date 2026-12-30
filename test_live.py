@@ -60,6 +60,19 @@ class Live(unittest.TestCase):
         self.assertEqual(live.discover(self.client), "sample")
         self.client.list.assert_called_with(exclude_terminated=True, cursor="more")
 
+    def test_workers_are_selected_explicitly_and_rechecked(self):
+        name = "substrate-outpost-yolo"
+        yolo = sandbox(id="second", name=name)
+        self.client.list.return_value = page(yolo, sandbox())
+        self.assertEqual(live.discover(self.client), "sample")
+        self.assertEqual(live.discover(self.client, name), "second")
+        self.client.get.return_value = yolo
+        with self.assertRaises(ValueError):
+            c.check_lease(self.client, "second")
+        self.assertIs(c.check_lease(self.client, "second", name), yolo)
+        with self.assertRaises(ValueError):
+            live.discover(self.client, "other")
+
     def test_refuse_missing_ambiguous_or_incomplete_listing(self):
         for pages in (
             [page()],
@@ -98,6 +111,30 @@ class Live(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as warnings:
             live.inspect_worker(self.client, "sample")
         self.assertIn("worker code differs", warnings.getvalue())
+
+    def test_install_chat_on_selected_worker_only(self):
+        yolo = sandbox(id="second", name="substrate-outpost-yolo")
+        self.client.list.return_value = page(sandbox(), yolo)
+        self.client.get.return_value = yolo
+        with (
+            patch.object(c, "APIClient") as api,
+            patch.object(c, "SandboxClient", return_value=self.client),
+            patch.object(c, "command") as command,
+            redirect_stdout(io.StringIO()),
+        ):
+            api.return_value.config.team_id = None
+            command.side_effect = [json.dumps(self.status), self.hashes, ""]
+            live.main(["--worker", yolo.name, "install-chat"])
+        self.client.upload_file.assert_called_once()
+        sid, staged, local = self.client.upload_file.call_args.args
+        self.assertEqual(sid, yolo.id)
+        self.assertTrue(staged.startswith(c.REMOTE + "/.chat-"))
+        self.assertEqual(Path(local), live.ROOT / "chat.py")
+        for call in command.call_args_list:
+            self.assertEqual(call.args[1], yolo.id)
+        self.assertIn(live.digest(Path(local)), command.call_args.args[2])
+        self.client.create.assert_not_called()
+        self.client.delete.assert_not_called()
 
     def test_busy_submission_and_checkpoint_leave_supervisor_alone(self):
         with (

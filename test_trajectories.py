@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import controller
 import trace_dataset as dataset
@@ -90,6 +90,39 @@ class Trajectories(unittest.TestCase):
         self.assertEqual(self.extract()[0]["pending"], 1)
         self.path.write_text("{bad json")
         self.assertEqual(self.extract()[0]["invalid"], 1)
+
+    @patch("trace_store.collect")
+    def test_two_pinned_leases_recover_and_stop_independently(self, collect):
+        client = Mock()
+        first, second = controller.WORKERS
+        connections = {first: (client, "one"), second: (client, "two")}
+        running = SimpleNamespace(status="RUNNING")
+        client.get.side_effect = [
+            OSError("transient"),
+            running,
+            SimpleNamespace(status="TERMINATED"),
+            running,
+        ]
+        collect.return_value = {"written": 2, "pending": 1, "invalid": 0}
+        a = trajectories.poll(connections)
+        self.assertEqual(a["workers"][first]["status"], "retrying")
+        self.assertEqual(a["written"], 2)
+        self.assertEqual(len(connections), 2)
+        b = trajectories.poll(connections)
+        self.assertEqual(b["workers"][first]["status"], "stopped")
+        self.assertEqual(connections, {second: (client, "two")})
+        self.assertEqual(collect.call_count, 2)
+        collect.assert_called_with((client, "two"), second)
+
+    def test_same_session_on_two_leases_has_distinct_ids(self):
+        for lease in ("one", "two"):
+            folder = store.home() / "captures" / lease
+            folder.mkdir(parents=True)
+            with gzip.open(folder / "first.jsonl.gz", "wt") as stream:
+                source.collect(self.state, set(), stream)
+        one, two = store.records()
+        self.assertNotEqual(one["session"], two["session"])
+        self.assertNotEqual(one["id"], two["id"])
 
     def test_rejection_is_separate_and_arguments_stay_out(self):
         record = {

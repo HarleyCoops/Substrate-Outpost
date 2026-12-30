@@ -1,6 +1,34 @@
 # Work with a running Outpost
 
-Run these examples from the repository root after [signing in to Prime](SETUP.md#connect-from-a-second-computer). Use `./outpost-live` on a second computer, or substitute `./outpost` on the controller supervising the lease.
+## Chat inside an existing sandbox
+
+New deployments from this checkout include the SSH command. To add or update it on an existing YOLO worker, run this once on the **controller** after [signing in to Prime](SETUP.md#connect-from-a-second-computer).
+
+```bash
+./outpost-live --worker substrate-outpost-yolo install-chat
+```
+
+Omit `--worker substrate-outpost-yolo` to select the standard worker. The installer verifies the runtime fingerprints and the uploaded client checksum. It leaves the model, worker code, network settings and running jobs in place. It refuses to replace an unrelated `outpost` command.
+
+In the **SSH shell on that GPU**, start a named session.
+
+```bash
+outpost chat math
+```
+
+At `math>`, enter `Use python_repl once to run print(31 * 17). Report only the numeric result.` The live YOLO test returned `527` with one tool call. Enter `/exit`, reopen `outpost chat math` and ask `Add 9 to the number you just gave me. No tools. Reply only with the new number.` The test returned `536` with zero tool calls.
+
+Bare `outpost chat` uses the name `ssh`. One chat terminal can hold a given name at a time. Use a different name for a separate workspace. Each turn runs through the same `ask` path as a controller submission. The chat client never needs your Prime, Codex or Hugging Face credentials. Do not include secrets in messages. Use `/help` to see chat commands.
+
+If you lose the connection or press Ctrl-C during a turn, reconnect with the same command. A pending turn is retrieved without resubmission. On YOLO, detaching during a follow-up asking for half of the previous result returned `268` on reconnect and produced one new event stream.
+
+To save a checkpoint before the lease ends, run the following on the **controller** after the turn completes.
+
+```bash
+./outpost-live --worker substrate-outpost-yolo sync math
+```
+
+The remaining examples run from the repository root on a controller. Use `./outpost-live` on a second computer, or substitute `./outpost` on the controller supervising the lease.
 
 ## 1. Run Python and check the receipt
 

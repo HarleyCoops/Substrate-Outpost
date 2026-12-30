@@ -28,6 +28,9 @@ from common import check, digest, save
 from workspace import label
 
 REMOTE = "/workspace/outpost"
+DEFAULT_WORKER = "substrate-outpost"
+WORKERS = (DEFAULT_WORKER, "substrate-outpost-yolo")
+CHAT_LINK = f"ln -sT {REMOTE}/chat.py /usr/local/bin/outpost"
 GPU = "RTX_PRO_6000B_96GB"
 STATE = Path(
     os.environ.get("OUTPOST_STATE", Path.home() / ".local/state/substrate-outpost")
@@ -42,7 +45,7 @@ RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; 
 
 def request(profile):
     return CreateSandboxRequest(
-        name="substrate-outpost",
+        name=DEFAULT_WORKER,
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
@@ -159,7 +162,12 @@ def cli(argv=None, *, live=False):
     )
     subs = parser.add_subparsers(dest="cmd")
     parser.set_defaults(cmd="status")
-    if not live:
+    if live:
+        parser.add_argument("--worker", choices=WORKERS, default=DEFAULT_WORKER)
+        subs.add_parser(
+            "install-chat", help="install the SSH chat client on this worker"
+        )
+    else:
         start = subs.add_parser(
             "start", help="preflight only without explicit paid option"
         )
@@ -210,12 +218,14 @@ def setup(client, sid, out):
             i += 1
     cmd = f'cd {REMOTE} && umask 077 && cat pkg??? > box.tgz && echo "{digest(archive)}  box.tgz" | sha256sum -c - && tar xzf box.tgz && ./pa/prime-agent --version && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv && stat -Lc %s /weights/final/intellect-4-i4-iq1s-q8.gguf'
     print(command(client, sid, cmd), flush=True)
+    command(client, sid, f"{CHAT_LINK} && /usr/local/bin/outpost chat --help")
 
 
-def check_lease(client, sid):
+def check_lease(client, sid, worker=DEFAULT_WORKER):
     state = client.get(sid)
     check(
-        state.name == "substrate-outpost"
+        worker in WORKERS
+        and state.name == worker
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)

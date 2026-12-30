@@ -115,6 +115,7 @@ def pack(out, profile):
 
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
+        add("chat.py", (ROOT / "chat.py").read_bytes(), True)
         tok = Path(profile["tokenizer"])
         check(
             digest(tok)
