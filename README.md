@@ -2,6 +2,8 @@
 
 **A persistent workstation for INTELLECT-4 on rented hardware.**
 
+[Connect to a running Outpost](#connect-to-a-running-outpost) · [Worked examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+
 Outpost runs the complete quantized model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and a working directory on the same cluster. The controller rents compute, transfers files and retrieves results. It never calls a hosted inference API.
 
 [Substrate](https://github.com/HarleyCoops/Substrate) is the underlying inference research. Outpost is the deployment and session layer. The current profile uses one 96 GB RTX PRO 6000 Blackwell GPU. That is the tested configuration, not a claim of support for arbitrary clusters.
