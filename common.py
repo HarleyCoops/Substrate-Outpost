@@ -1,0 +1,40 @@
+"""Pinned INTELLECT-4 source identity and shared validation."""
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+GGUF = "intellect-4-i4-iq1s-q8.gguf"
+SIZE = 67893579968
+SHA = "7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6"
+BIND = "fc68abb446c6cf3edac2a352f2413b09587bcc1278331ae37d43b45df6ead56a"
+ENGINE_SHA = "b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f"
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def rate(count, ms):
+    check(
+        count >= 2 and ms > 0 and math.isfinite(ms),
+        "need positive measured decode span",
+    )
+    return 1000 * (count - 1) / ms
+
+
+def save(path, data):
+    path = Path(path)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    )
+    os.replace(tmp, path)

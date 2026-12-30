@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stage pinned x86_64 dependencies on the controller. Never rents a GPU.
+set -euo pipefail
+umask 077
+root=$(cd -- "$(dirname -- "$0")" && pwd)
+: "${1:?usage: ./bootstrap /absolute/path/to/new-runtime-directory}"
+[[ $1 = /* && ! -e $1 ]] || { printf '%s\n' 'Use a new absolute path.' >&2; exit 2; }
+mkdir -m700 -p -- "$1"
+cd -- "$1"
+curl --proto '=https' --proto-redir '=https' -fsSL -o agent.tgz https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v0.10.10/prime-agent-0.10.10-linux-x64.tar.gz
+printf '%s  agent.tgz\n' e9296ca88b4a452d2557b43121d9ef13854ea879cf64cb4bd2a92adc73c2a8e2 | sha256sum -c -
+uv python install --no-bin --install-dir "$PWD/standalone" cpython-3.12.13-linux-x86_64-gnu
+uv pip install --only-binary :all: --python-version 3.12 --python-platform x86_64-manylinux_2_28 --target pydeps -r "$root/kernel-x86_64.txt"
+wheel=tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+url=$(python3 -c 'import json,sys,urllib.request; d=json.load(urllib.request.urlopen("https://pypi.org/pypi/tokenizers/0.23.3/json",timeout=30)); print(next(x["url"] for x in d["urls"] if x["filename"]==sys.argv[1]))' "$wheel")
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$wheel" "$url"
+printf '%s  %s\n' 376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87 "$wheel" | sha256sum -c -
+printf 'runtime=%s\ntokenizers_wheel=%s/%s\n' "$PWD" "$PWD" "$wheel"
