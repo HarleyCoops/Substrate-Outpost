@@ -1,5 +1,9 @@
 # Release notes
 
+## 2026-12-30 · Trajectory collection
+
+Added `outpost-traces` for controller-side backfill, continuous collection, cached Codex decisions, reviewed training examples and private Hugging Face snapshots. See the [collection guide](TRAJECTORIES.md) for the data boundaries and commands. No worker restart is required.
+
 ## 2026-12-30 · Connect to a running Outpost
 
 ### What changed

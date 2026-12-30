@@ -12,6 +12,9 @@ __pycache__/
 *.whl
 *.log
 *.jsonl
+*.jsonl.gz
+*.parquet
+trajectories/
 *.json
 !profile.example.json
 state/

@@ -1,0 +1,4 @@
+-r requirements.txt
+pyarrow==27.0.0
+huggingface-hub==2.9.0
+datasets==5.2.0
