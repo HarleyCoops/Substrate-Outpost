@@ -504,7 +504,8 @@ def submit(client, sid, root, args):
             source = Path(args.path).resolve(strict=True)
         elif args.cmd == "fetch":
             job["path"] = args.path
-        reply = exchange(client, sid, root, job, source)
+        wait_s = max(1380, getattr(args, "timeout", 1200) + 180)
+        reply = exchange(client, sid, root, job, source, wait_s=wait_s)
         print(json.dumps(reply, ensure_ascii=False, indent=2), flush=True)
         if args.cmd in ("ask", "clone", "restore"):
             backup = exchange(client, sid, root, {"session": session, "action": "sync"})
