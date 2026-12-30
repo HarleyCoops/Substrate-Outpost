@@ -1,5 +1,11 @@
 # Release notes
 
+## 2026-12-30 · SSH chat and YOLO collection
+
+Run `outpost chat [SESSION]` inside the sandbox to talk to the resident model through Prime Agent. Reopening a session retrieves pending work after a disconnect. New worker bundles include the client. [Install it on an existing worker](EXAMPLES.md#chat-inside-an-existing-sandbox) without restarting inference.
+
+The controller supports explicit YOLO selection. A [single trace watcher](TRAJECTORIES.md#include-ssh-chats-on-yolo) can follow both workers and publish one private dataset. Training approval remains per example.
+
 ## 2026-12-30 · Trajectory collection
 
 Added `outpost-traces` for controller-side backfill, continuous collection, cached Codex decisions, reviewed training examples and private Hugging Face snapshots. See the [collection guide](TRAJECTORIES.md) for the data boundaries and commands. No worker restart is required.

@@ -2,7 +2,7 @@
 
 **A persistent workstation for INTELLECT-4 on rented hardware.**
 
-[Connect to a running Outpost](#connect-to-a-running-outpost) · [Worked examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+[Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Worked examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
 
 [Collect trajectories](TRAJECTORIES.md) to preserve agent turns and failures locally, classify error patterns with Codex and publish a private Hugging Face dataset. Training text requires separate review.
 
@@ -15,6 +15,20 @@ Outpost runs the complete quantized model, [Prime Agent](https://github.com/Prim
 [Open in Mermaid Ink][architecture] · [Diagram source](docs/architecture.mmd)
 
 The runtime checks the 67,893,579,968-byte IQ1_S/Q8 GGUF against its SHA-256 and all 34,223 slice fingerprints from a SUBI4ST manifest. It checks that CUDA reports all 44 layers offloaded, including output, and measures the increase in VRAM usage. [Hardware and dependencies](SETUP.md)
+
+## Chat over SSH
+
+In the **GPU sandbox shell**, run this from any directory.
+
+```bash
+outpost chat
+```
+
+At `ssh>`, type a message and press Enter. Use `/paste` for multiple lines and finish with `/end` on a line by itself. Use `/status` to check the worker and `/exit` to return to the shell. Run `outpost chat` again to resume, or `outpost chat research` to open a different session.
+
+Chat sends each prompt through the worker's existing Prime Agent queue. The deployed worker controls which tools the agent can use. Chat shows the final answer and tool counts. If SSH drops during a request, reopen the same session to receive the pending answer. Ctrl-C detaches and leaves submitted work running.
+
+The worker retains conversation files and events for the lease. [Trace collection](TRAJECTORIES.md) requires a running controller watcher for that worker. Chat does not create automatic controller checkpoints. See [installation and backup](EXAMPLES.md#chat-inside-an-existing-sandbox) for older workers and the YOLO deployment.
 
 ## Connect to a running Outpost
 
@@ -29,7 +43,7 @@ From a Linux checkout with [Prime installed and authenticated](SETUP.md#connect-
 
 The live test returned `391`, carried it into the next request and downloaded a file containing the same three digits. Look for the downloaded path in `local`. The [worked examples](EXAMPLES.md) cover tool verification, passing local text over stdin, research prompts and restoring a checkpoint.
 
-`outpost-live` finds one running personal Outpost. It cannot rent or stop a GPU. Use `./outpost` on the original controller to [start or stop a lease](#operator-quick-start).
+`outpost-live` selects one running personal `substrate-outpost` by default. Use `./outpost-live --worker substrate-outpost-yolo status` for the YOLO worker. It cannot rent or stop a GPU. Use `./outpost` on the original controller to [start or stop a lease](#operator-quick-start).
 
 ## What persists?
 

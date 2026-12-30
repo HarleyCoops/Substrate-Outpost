@@ -120,6 +120,7 @@ def pack(out, profile):
             (ROOT / "outpost_tools.py").read_bytes(),
         )
         add("chat", (ROOT / "chat").read_bytes(), True)
+        add("chat.py", (ROOT / "chat.py").read_bytes(), True)
         tok = Path(profile["tokenizer"])
         check(
             digest(tok)

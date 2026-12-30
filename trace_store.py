@@ -65,21 +65,21 @@ def records():
                 yield row
 
 
-def connect():
+def connect(worker=c.DEFAULT_WORKER):
     """Resolve an existing personal lease. Never rent a GPU."""
     client = c.SandboxClient(c.APIClient())
     check(
         client.client.config.api_key and not client.client.config.team_id,
         "sign into Prime in personal scope",
     )
-    sid = live.discover(client)
-    c.check_lease(client, sid)
+    sid = live.discover(client, worker)
+    c.check_lease(client, sid, worker)
     return client, sid
 
 
-def collect(connection=None):
-    client, sid = connection or connect()
-    c.check_lease(client, sid)
+def collect(connection=None, worker=c.DEFAULT_WORKER):
+    client, sid = connection or connect(worker)
+    c.check_lease(client, sid, worker)
     lease = hashlib.sha256(sid.encode()).hexdigest()[:16]
     root = home() / "captures" / lease
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
