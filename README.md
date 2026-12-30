@@ -1,20 +1,44 @@
 # Substrate Outpost
 
-**A persistent workstation for INTELLECT-4 on rented hardware.**
+**INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. You can replay a wrong answer down to the token and see which experts ran.**
 
-[Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Worked examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+[Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
 
-[Collect trajectories](TRAJECTORIES.md) to preserve agent turns and failures locally, classify error patterns with Codex and publish a private Hugging Face dataset. Training text requires separate review.
+## The model got the date wrong
 
-Outpost runs the complete quantized model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and a working directory on the same cluster. The controller rents compute, transfers files and retrieves results. It never calls a hosted inference API.
+We gave the model a sentence to finish.
 
-[Substrate](https://github.com/HarleyCoops/Substrate) is the underlying inference research. Outpost is the deployment and session layer. The current profile uses one 96 GB RTX PRO 6000 Blackwell GPU. That is the tested configuration, not a claim of support for arbitrary clusters.
+> The Wow! signal was first detected on
+
+Both the deployed executable and our public build continued it the same way.
+
+> August **19**, 1977, by Ohio State University
+
+[Radio astronomer Jerry Ehman’s account](https://bigear.org/odisplays/ohscol/ohscol.htm) gives the date as **August 15, 1977**. That four-day error gives us a specific prediction to investigate.
+
+The third generated token was `511`, which decodes to `19`. At the step that predicted it, the final mixture-of-experts layer selected **164, 186, 252, 42, 184 and 62** out of 256 experts. We can read those six numbers directly from [position 10, layer 42 in the trace](cuda/#read-the-protocol). Across all 20 positions in this run, the two executables agreed on every one of the 5,160 recorded expert IDs.
+
+That tells us which experts participated. To learn whether one helped push the prediction toward “19” over “15”, the next experiment is to change one computation, replay the same prefix and measure how the two token scores move.
+
+**Try it yourself.** The [source release](cuda/) includes the original graph patch, a complete reconstructed C++ daemon, the pinned Blackwell build and [reference output](cuda/reference.txt). The original C++ file was empty in both archives. We compared the two executables with 12 layers on the GPU and the remaining weights memory-mapped on the host. The full-GPU workstation below ran the historical executable. Ordinary chat leaves expert tracing off.
+
+## One model, four working sessions
+
+Outpost runs the quantized **284.33B-parameter INTELLECT-4**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and each session’s files on the same rented machine. A single NVIDIA RTX PRO 6000 Blackwell runs inference. The controller sends requests and retrieves results through Prime’s private gateway. No hosted inference API is involved.
+
+In one test, four chats each asked Python to multiply a different pair of numbers. The model called the tool, read its result and returned the correct answer with the right session label in all four chats. The two batches of four took about 28 seconds from CLI launch. [How batching works](#concurrent-sessions)
 
 [![The controller sends named requests through the Prime gateway. Prime Agent calls the resident INTELLECT-4 model and works with session files inside the sandbox.](docs/architecture.png)][architecture]
 
 [Open in Mermaid Ink][architecture] · [Diagram source](docs/architecture.mmd)
 
-The runtime checks the 67,893,579,968-byte IQ1_S/Q8 GGUF against its SHA-256 and all 34,223 slice fingerprints from a SUBI4ST manifest. It checks that CUDA reports all 44 layers offloaded, including output, and measures the increase in VRAM usage. [Hardware and dependencies](SETUP.md)
+### Where the weights come from
+
+[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/Q8 GGUF** on Blackwell. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+
+The original worker reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. [Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
+
+[Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. You can collect either independently.
 
 ## Chat over SSH
 
@@ -131,6 +155,6 @@ python3 -m venv .venv
 .venv/bin/python -B -m unittest discover -v
 ```
 
-Normal tests never rent hardware. The opt-in CLI integration test needs a matching offline runtime and a private recorded action. It runs the real kernel in a loopback-only namespace and verifies a new CLI process recovers the prior turn. It is a session transport test, not a model benchmark. No weights, daemon, agent binaries, private mounts or conversation traces are distributed here.
+Normal tests never rent hardware. The opt-in CLI integration test needs a matching offline runtime and a private recorded action. It runs the real kernel in a loopback-only namespace and verifies a new CLI process recovers the prior turn. It is a session transport test, not a model benchmark. The [daemon source and build](cuda/) are public. Supply your own weights and runtime binaries. Keep private mounts and conversation traces out of Git.
 
 [architecture]: https://mermaid.ink/img/pako:eNptVMtu2zAQ_BWCuaSAhfghPyAEAVwnKQoojV-pC1Q9rMSVTJgiXVJOYiT5rt77ZaVEWbGD8iBRy5nZWXKpF5oohjSgnudFMlEy5VkQSUKKNeYYkBgMNp_fQXOIBZoKQUiqZHELORf7gEQ05DFqKLiSZAHSRNSBBJc4UULpEnPWGw06Q3ZYQ5ZhCDGKz5BsMq12klWotBoH1FbzHPR-ic_Fu1DH7w37PQdJhXpK1qCL2hfjkGnIp8AYl1lAul0X1yA3iy0kVdD3I1kV3bBJOHe4yXlEJ7Y2rYRAfRnriyu1K7bKFMdzT_BHjOgnxzG72ObcrsmX6cPPiE41f4QCiX3nSAxIFqtn8vcPmS9_kOn8ngza7XZEfzlyOWY26b1TJk9Kb-rEc_y9Qxuyz917tnKMz6s0Vn6coXTWbjWatd0wlaAxJ-g7i17sYlPo0tbk4XpcEb5-W96E4c1k6fkn8FUpvi_W9jDnN9Owwi6sZnm6KbctcIKekUvPu3q1GRwkoq9kfOT0sBwqtY3tUZfrd_9ZXyolSAJCmBKxqptEsvpYDjBXdWYLeYJ9iZw5QCLAmGtM7YTbHSmNiuAMfWRp2rKVqw0GVQdCr5VUnXTW6XdZv_uB7ra_prtebOh9f-iPoKF3ex1_-IHOZYoaZYK1AuunPsaNQns0ZIPRQaE98MFvHynYMp3949i4NWutal_H8bv3ZHUbFnuBZQ8e3HfTYQpNbvBjlmDj3t0hSVs0R50DZzR4odVVt3-E8urTt7d_QJJL2g?type=png&bgColor=ffffff&width=1640

@@ -11,6 +11,8 @@ prime --plain whoami
 ./outpost-live status
 ```
 
+For a self-built daemon, export `OUTPOST_ENGINE_SHA256` with the trusted build digest before running `outpost-live`. The default pin identifies the historical executable.
+
 Choose **Personal** during login. For a terminal without a browser, use `prime login --headless` and approve the temporary link in your browser. Both launchers use `~/.local/share/uv/tools/prime/bin/python` by default. Set `OUTPOST_PYTHON` to an absolute interpreter path if your SDK is installed elsewhere.
 
 The client finds exactly one running `substrate-outpost` in this account and checks its GPU and timeout. A ready or busy worker must report matching model, daemon and Prime Agent fingerprints and all 34,223 slices. A warning about different worker code means the deployed Python files differ from this checkout. Verify that you recognize the deployment before sending work.
@@ -21,12 +23,12 @@ Connecting to a running worker requires no local model, volume names, bootstrap 
 
 ## Launch a new worker
 
-This is the controller and host code, not a redistributable model appliance. You must supply the pinned model and compatible Substrate CUDA daemon. The ARM assembly and `.store` file are not CUDA executables.
+Build the [SM120 CUDA daemon](cuda/) on Linux x86-64 and supply the pinned model separately. The GPU worker reads the GGUF. The controller reads the SUBI4ST manifest.
 
 1. Install and authenticate Prime as described above. The deployment controller also needs curl. Keep Prime credentials on the controller.
 2. Run `./bootstrap "$HOME/outpost-runtime"` on the controller with a fresh directory. This downloads checksum-pinned Prime Agent 0.10.10 for x86_64, the tokenizer wheel, CPython 3.12.13 and version-pinned Python dependencies. It does not install the CUDA daemon, allocate resources or download a model. Use trusted package indexes. `kernel-x86_64.txt` is a version lock, not a hash lock.
 3. Obtain the matching production SUBI4ST store and INTELLECT-4 `tokenizer.json` for the controller. See [store format](https://github.com/HarleyCoops/Substrate/blob/28a9411c5a0e71e7df59be61d52367c245282cad/08-intellect4-pi5/store/FORMAT.md). The release pins are in `common.py` and `harness.py`. The packager reads only the store header and manifest; the archive contains the fingerprints, not the model tensors.
-4. Supply two private Prime volumes you control. One must expose `final/intellect-4-i4-iq1s-q8.gguf`; the second must expose `bin/i4-gpu-daemon-sm120`. Both are mounted read-only. The daemon is the specific Substrate Track 2 SM120 implementation, **not** stock llama.cpp. It must implement the JSON-line protocol used by `engine.py` and `batches.py`, including `generate_concurrent`; no alternative engine is downloaded or substituted. Source binaries and model files are separately licensed and not included.
+4. Supply two private Prime volumes you control. Put `final/intellect-4-i4-iq1s-q8.gguf` on the weights volume and `bin/i4-gpu-daemon-sm120` on the engine volume. Both mount read-only. Set [the expected daemon SHA-256](cuda/#use-the-binary-with-outpost) on the launch controller and connecting clients. The controller never downloads or substitutes an engine.
 5. Copy `profile.example.json` into `~/.config/substrate-outpost/profile.json`, replace all placeholders and restrict permissions to your account. `OUTPOST_PROFILE` overrides the file. `OUTPOST_STATE` overrides `~/.local/state/substrate-outpost` (use a private directory outside Git). Keep the same values across terminals. Use absolute file paths, not `~` inside JSON.
 6. Run `./outpost start` first. The no-spend preflight checks the archive, private volume metadata and capacity. The exact mounted contents, CUDA compatibility and device placement are only checked during a paid run.
 

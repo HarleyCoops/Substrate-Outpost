@@ -59,7 +59,10 @@ class Chat(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             [call.args[2:] for call in ask.call_args_list],
-            [(self.root / "state/lab", "hello"), (self.root / "state/lab", "one\ntwo")],
+            [
+                (self.root / "state/lab", "hello", None),
+                (self.root / "state/lab", "one\ntwo", None),
+            ],
         )
         out = self.output.getvalue()
         self.assertEqual(out.count("527"), 2)

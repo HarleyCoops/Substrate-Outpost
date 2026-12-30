@@ -1,0 +1,9 @@
+single [18, 28, 18]
+concurrent [[18, 28, 18], [18, 11, 223], [19, 11, 438], [19, 11, 438]]
+replay [5, 123218, 201, 16, 18]
+route IDs SHA256 d4d5f254dbd28b30611f807d0f9439906ab5e0f7c1b872f775117dcc97489d1b
+router scores SHA256 a2c66005cef9fbc8689fbe3129effefac1120f8d582aaee8d38c42ab31e490d3
+Wow! continuation [5548, 223, 511, 14, 223, 2254, 25, 14, 513, 19040, 4426, 3004]
+Wow! route IDs SHA256 b9c90581efbf7ed671147ac986aeeb0be4a1757a833d60a6b78e00deb4473532
+Third predicted token 511
+Position 10, layer 42 [164, 186, 252, 42, 184, 62]
