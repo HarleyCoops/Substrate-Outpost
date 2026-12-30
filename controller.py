@@ -19,6 +19,7 @@ from prime_sandboxes import (
     CreateSandboxRequest,
     SandboxClient,
     SandboxError,
+    SandboxFileNotFoundError,
 )
 from prime_sandboxes.models import VolumeMount
 
@@ -245,6 +246,17 @@ def upload(client, sid, file, remote):
     )
 
 
+def download_ready(client, sid, remote, local, timeout):
+    """Retry a newly published queue file without repeating the job."""
+    for delay in (0.5, 1, 2, None):
+        try:
+            return client.download_file(sid, remote, str(local), timeout=timeout)
+        except SandboxFileNotFoundError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def exchange(client, sid, root, job, source=None):
     ident = secrets.token_hex(12)
     folder = root / "requests" / ident
@@ -266,14 +278,12 @@ def exchange(client, sid, root, job, source=None):
         time.sleep(1.5)
     else:
         raise TimeoutError("request may still be running: " + ident)
-    client.download_file(
-        sid, prefix + ".result", str(folder / "result.json"), timeout=40
-    )
+    download_ready(client, sid, prefix + ".result", folder / "result.json", timeout=40)
     response = json.loads((folder / "result.json").read_bytes())
     check(response["ok"], response.get("error", "remote request failed"))
     if "download_sha" in response:
         tmp = folder / "download.tmp"
-        client.download_file(sid, prefix + ".tgz", str(tmp), timeout=240)
+        download_ready(client, sid, prefix + ".tgz", tmp, timeout=240)
         check(
             tmp.stat().st_size == response["size"]
             and digest(tmp) == response["download_sha"],

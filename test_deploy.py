@@ -64,3 +64,34 @@ class Lease(unittest.TestCase):
 
     def test_deadline(self):
         self.assertEqual(c.deadline(100), 18100)
+
+
+class Receipt(unittest.TestCase):
+    @patch("controller.time.sleep")
+    @patch("controller.command", return_value="done")
+    def test_gateway_lag_does_not_resubmit(self, command, sleep):
+        client = Mock()
+
+        def download(sid, remote, dest, timeout):
+            if client.download_file.call_count == 1:
+                raise c.SandboxFileNotFoundError("not visible yet")
+            Path(dest).write_text('{"ok":true,"answer":"391"}')
+
+        client.download_file.side_effect = download
+        with TemporaryDirectory() as temp:
+            job = {"action": "ask", "session": "lab", "prompt": "17 times 23"}
+            reply = c.exchange(client, "sample", Path(temp), job)
+        self.assertEqual(reply["answer"], "391")
+        client.upload_file.assert_called_once()
+        first, second = client.download_file.call_args_list
+        self.assertEqual(first, second)
+        sleep.assert_called_once_with(0.5)
+
+    @patch("controller.time.sleep")
+    def test_missing_file_stops_after_bounded_retries(self, sleep):
+        client = Mock()
+        client.download_file.side_effect = c.SandboxFileNotFoundError("missing")
+        with self.assertRaises(c.SandboxFileNotFoundError):
+            c.download_ready(client, "sample", "result", Path("local"), timeout=40)
+        self.assertEqual(client.download_file.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
