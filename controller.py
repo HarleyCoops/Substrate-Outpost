@@ -50,7 +50,8 @@ def request(profile):
         gpu_count=1,
         spot=True,
         timeout_minutes=300,
-        network_allowlist=[],
+        # Prime represents unrestricted egress as an empty denylist.
+        network_denylist=[],
         volumes=[
             VolumeMount(name=profile["weights"], mount_path="/weights", read_only=True),
             VolumeMount(name=profile["engine"], mount_path="/traces", read_only=True),
@@ -111,6 +112,15 @@ def repository(slug, commit, dest):
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "https",
         }
+        # Keep the controller's HTTPS route, without inheriting Git helpers,
+        # extra headers or tokens. Only the tracked snapshot goes to the GPU.
+        for key in ("HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            for name in (key, key.lower()):
+                if name in os.environ:
+                    env[name] = os.environ[name]
+        ca = os.environ.get("GIT_SSL_CAINFO") or os.environ.get("SSL_CERT_FILE")
+        if ca:
+            env["GIT_SSL_CAINFO"] = ca
 
         def git(*argv):
             return subprocess.check_output(
@@ -141,20 +151,27 @@ def repository(slug, commit, dest):
         )
 
 
-def cli(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def cli(argv=None, *, live=False):
+    parser = argparse.ArgumentParser(
+        prog="outpost-live" if live else "outpost",
+        description="Connect to one running personal Outpost." if live else __doc__,
+    )
     subs = parser.add_subparsers(dest="cmd")
     parser.set_defaults(cmd="status")
-    start = subs.add_parser("start", help="preflight only without explicit paid option")
-    start.add_argument(
-        "--rent-five-hours",
-        action="store_true",
-        help="BILLABLE one spot GPU, maximum 300 minutes",
-    )
-    for name in ("status", "stop", "sync", "ask", "clone", "restore", "fetch"):
+    if not live:
+        start = subs.add_parser(
+            "start", help="preflight only without explicit paid option"
+        )
+        start.add_argument(
+            "--rent-five-hours",
+            action="store_true",
+            help="BILLABLE one spot GPU, maximum 300 minutes",
+        )
+        subs.add_parser("stop")
+    subs.add_parser("status")
+    for name in ("sync", "ask", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
-        if name not in ("status", "stop"):
-            p.add_argument("session", type=label)
+        p.add_argument("session", type=label)
         if name == "ask":
             p.add_argument("prompt", help="use - for stdin")
         if name == "clone":
@@ -176,8 +193,7 @@ def setup(client, sid, out):
     check(
         state.gpu_count == 1
         and state.gpu_type in (GPU, "RTX_PRO_6000")
-        and state.timeout_minutes == 300
-        and state.network_allowlist == [],
+        and state.timeout_minutes == 300,
         "wrong allocation",
     )
     print("GPU allocation", state.gpu_type, state.status, flush=True)
@@ -202,9 +218,8 @@ def check_lease(client, sid):
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)
-        and state.timeout_minutes == 300
-        and state.network_allowlist == [],
-        "not the running isolated Outpost",
+        and state.timeout_minutes == 300,
+        "expected a running 300-minute Outpost with one RTX PRO 6000",
     )
     return state
 
@@ -410,6 +425,11 @@ def main():
             time.sleep(1)
         release(client, sid, root)
         return
+    submit(client, sid, root, args)
+
+
+def submit(client, sid, root, args):
+    """Submit a session command to a checked lease and keep local receipts."""
     session = label(args.session)
     job = {"action": args.cmd, "session": session}
     with (root / "submit.lock").open("a") as lock, tempfile.TemporaryDirectory() as td:

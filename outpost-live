@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+PY="${OUTPOST_PYTHON:-$HOME/.local/share/uv/tools/prime/bin/python}"
+exec "$PY" -Bu live.py "$@"

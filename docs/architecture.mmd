@@ -1,0 +1,31 @@
+---
+config:
+  theme: base
+  themeVariables:
+    fontFamily: "Liberation Sans"
+    lineColor: "#38617d"
+    edgeLabelBackground: "#ffffff"
+    primaryTextColor: "#143753"
+  flowchart:
+    diagramPadding: 22
+    rankSpacing: 44
+---
+flowchart LR
+    C("Controller<br/>outpost<br/>outpost-live")
+    subgraph GPU["Private Prime sandbox · RTX PRO 6000"]
+        Q("Outpost worker<br/>Request queue")
+        A("Prime Agent<br/>Fresh process")
+        M("Substrate CUDA<br/>INTELLECT-4")
+        W("Python REPL<br/>Session files")
+        Q <-->|"Session"| A
+        A <-->|"Loopback"| M
+        A <-->|"Tool calls"| W
+    end
+    C <-->|"Prime gateway"| Q
+    classDef client fill:#e4edff,stroke:#3861a3,color:#152d52
+    classDef worker fill:#ffffff,stroke:#54748a,color:#123147
+    classDef inference fill:#d5f4eb,stroke:#087d68,color:#064a40
+    class C client
+    class A,Q,W worker
+    class M inference
+    style GPU fill:#f2f7fa,stroke:#a4bdce,color:#143753
