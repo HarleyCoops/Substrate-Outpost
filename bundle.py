@@ -12,6 +12,7 @@ from common import BIND, GGUF, SIZE, check, digest
 from harness import X64
 
 ROOT = Path(__file__).resolve().parent
+WORKER_FILES = ("common.py", "harness.py", "workspace.py", "station.py", "engine.py", "batches.py", "outpost_tools.py", "chat.py")
 
 
 def ranges(path):
@@ -112,16 +113,7 @@ def pack(out, profile):
             entry.size = len(data)
             target.addfile(entry, io.BytesIO(data))
 
-        for name in (
-            "common.py",
-            "harness.py",
-            "workspace.py",
-            "station.py",
-            "engine.py",
-            "batches.py",
-            "outpost_tools.py",
-            "chat.py",
-        ):
+        for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
         add(
             "pa/python/lib/python3.12/site-packages/outpost_tools.py",

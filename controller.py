@@ -19,6 +19,7 @@ from prime_sandboxes import (
     CreateSandboxRequest,
     SandboxClient,
     SandboxError,
+    SandboxFileNotFoundError,
 )
 from prime_sandboxes.models import VolumeMount
 
@@ -52,7 +53,8 @@ def request(profile):
         gpu_count=1,
         spot=True,
         timeout_minutes=300,
-        network_allowlist=[],
+        # Prime represents unrestricted egress as an empty denylist.
+        network_denylist=[],
         volumes=[
             VolumeMount(name=profile["weights"], mount_path="/weights", read_only=True),
             VolumeMount(name=profile["engine"], mount_path="/traces", read_only=True),
@@ -113,6 +115,15 @@ def repository(slug, commit, dest):
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ALLOW_PROTOCOL": "https",
         }
+        # Keep the controller's HTTPS route, without inheriting Git helpers,
+        # extra headers or tokens. Only the tracked snapshot goes to the GPU.
+        for key in ("HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            for name in (key, key.lower()):
+                if name in os.environ:
+                    env[name] = os.environ[name]
+        ca = os.environ.get("GIT_SSL_CAINFO") or os.environ.get("SSL_CERT_FILE")
+        if ca:
+            env["GIT_SSL_CAINFO"] = ca
 
         def git(*argv):
             return subprocess.check_output(
@@ -143,21 +154,28 @@ def repository(slug, commit, dest):
         )
 
 
-def cli(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def cli(argv=None, *, live=False):
+    parser = argparse.ArgumentParser(
+        prog="outpost-live" if live else "outpost",
+        description="Connect to one running personal Outpost." if live else __doc__,
+    )
     subs = parser.add_subparsers(dest="cmd")
     parser.set_defaults(cmd="status")
-    start = subs.add_parser("start", help="preflight only without explicit paid option")
-    start.add_argument(
-        "--rent-five-hours",
-        action="store_true",
-        help="BILLABLE one spot GPU, maximum 300 minutes",
-    )
-    subs.add_parser("network").add_argument("profile", choices=("off", TOOL_PROFILE))
-    for name in ("status", "stop", "sync", "ask", "chat", "clone", "restore", "fetch"):
+    if not live:
+        start = subs.add_parser(
+            "start", help="preflight only without explicit paid option"
+        )
+        start.add_argument(
+            "--rent-five-hours",
+            action="store_true",
+            help="BILLABLE one spot GPU, maximum 300 minutes",
+        )
+        subs.add_parser("stop")
+        subs.add_parser("network").add_argument("profile", choices=("off", TOOL_PROFILE))
+    subs.add_parser("status")
+    for name in ("sync", "ask", "chat", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
-        if name not in ("status", "stop"):
-            p.add_argument("session", type=label)
+        p.add_argument("session", type=label)
         if name == "ask":
             p.add_argument("prompt", help="use - for stdin")
         if name in ("ask", "chat"):
@@ -181,8 +199,7 @@ def setup(client, sid, out):
     check(
         state.gpu_count == 1
         and state.gpu_type in (GPU, "RTX_PRO_6000")
-        and state.timeout_minutes == 300
-        and state.network_allowlist == [],
+        and state.timeout_minutes == 300,
         "wrong allocation",
     )
     print("GPU allocation", state.gpu_type, state.status, flush=True)
@@ -207,10 +224,8 @@ def check_lease(client, sid):
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)
-        and state.timeout_minutes == 300
-        and state.network_allowlist is not None
-        and sorted(state.network_allowlist) in ([], sorted(HOSTS)),
-        "not the running approved Outpost",
+        and state.timeout_minutes == 300,
+        "expected a running 300-minute Outpost with one RTX PRO 6000",
     )
     return state
 
@@ -252,6 +267,17 @@ def upload(client, sid, file, remote):
     )
 
 
+def download_ready(client, sid, remote, local, timeout):
+    """Retry a newly published queue file without repeating the job."""
+    for delay in (0.5, 1, 2, None):
+        try:
+            return client.download_file(sid, remote, str(local), timeout=timeout)
+        except SandboxFileNotFoundError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def exchange(client, sid, root, job, source=None, *, interactive=False):
     ident = secrets.token_hex(12)
     folder = root / "requests" / ident
@@ -273,15 +299,13 @@ def exchange(client, sid, root, job, source=None, *, interactive=False):
         time.sleep(1.5)
     else:
         raise TimeoutError("request may still be running: " + ident)
-    client.download_file(
-        sid, prefix + ".result", str(folder / "result.json"), timeout=40
-    )
+    download_ready(client, sid, prefix + ".result", folder / "result.json", timeout=40)
     response = json.loads((folder / "result.json").read_bytes())
     if not interactive:
         check(response["ok"], response.get("error", "remote request failed"))
     if "download_sha" in response:
         tmp = folder / "download.tmp"
-        client.download_file(sid, prefix + ".tgz", str(tmp), timeout=240)
+        download_ready(client, sid, prefix + ".tgz", tmp, timeout=240)
         check(
             tmp.stat().st_size == response["size"]
             and digest(tmp) == response["download_sha"],
@@ -436,16 +460,21 @@ def main():
             time.sleep(1)
         release(client, sid, root)
         return
+    submit(client, sid, root, args)
+
+
+def submit(client, sid, root, args):
+    """Submit a session command to a checked lease and keep local receipts."""
     session = label(args.session)
     if args.cmd == "chat":
         from chat import chat
 
-        def submit(message):
+        def send_message(message):
             with (root / "submit.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_SH)
                 return exchange(client, sid, root, message, interactive=True)
 
-        chat(session, args.tools, submit)
+        chat(session, args.tools, send_message)
         return
     job = {"action": args.cmd, "session": session}
     with (root / "submit.lock").open("a") as lock, tempfile.TemporaryDirectory() as td:

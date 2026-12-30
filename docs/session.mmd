@@ -1,0 +1,42 @@
+---
+config:
+  theme: base
+  themeVariables:
+    fontFamily: "Liberation Sans"
+    noteBkgColor: "#e1f5f0"
+    noteBorderColor: "#087d68"
+    noteTextColor: "#064a40"
+    actorBkg: "#e4edff"
+    actorTextColor: "#152d52"
+    actorBorder: "#3861a3"
+    actorLineColor: "#94aebf"
+    signalColor: "#23516b"
+    signalTextColor: "#143753"
+    labelBoxBkgColor: "#d5f4eb"
+    labelBoxBorderColor: "#087d68"
+    loopTextColor: "#064a40"
+    labelTextColor: "#064a40"
+  sequence:
+    mirrorActors: false
+    diagramMarginX: 25
+    diagramMarginY: 20
+    height: 50
+---
+sequenceDiagram
+    participant C as Controller
+    participant W as Outpost worker
+    participant A as Prime Agent
+    participant M as INTELLECT-4
+    C->>W: ask lab + prompt
+    W->>A: Open or resume lab
+    A->>M: Prompt and recent history
+    opt Approved Python call
+        M-->>A: Tool request
+        Note right of A: Run in the lab workspace
+        A->>M: Tool result
+    end
+    M-->>A: Final answer
+    A-->>W: Answer and tool events
+    W-->>C: Verified receipt
+    C->>W: sync lab
+    W-->>C: Session and files

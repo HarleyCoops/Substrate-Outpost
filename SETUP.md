@@ -1,8 +1,29 @@
-# Deployment inputs
+# Setup
+
+## Connect from a second computer
+
+Use a Linux checkout with Bash, Git, uv and Python 3.13. If you already have a compatible Prime CLI and an authenticated personal context, skip installation and login.
+
+```bash
+uv tool install --python 3.13 --with prime-sandboxes==0.5.28 prime==0.36.1
+prime login
+prime --plain whoami
+./outpost-live status
+```
+
+Choose **Personal** during login. For a terminal without a browser, use `prime login --headless` and approve the temporary link in your browser. Both launchers use `~/.local/share/uv/tools/prime/bin/python` by default. Set `OUTPOST_PYTHON` to an absolute interpreter path if your SDK is installed elsewhere.
+
+The client finds exactly one running `substrate-outpost` in this account and checks its GPU and timeout. A ready or busy worker must report matching model, daemon and Prime Agent fingerprints and all 34,223 slices. A warning about different worker code means the deployed Python files differ from this checkout. Verify that you recognize the deployment before sending work.
+
+Wait for `ready` before your first [example](EXAMPLES.md). Jobs submitted while `busy` wait in the queue. Each command discovers the worker again. A replacement lease has a fresh workspace, so keep checkpoints. Receipts go under `$OUTPOST_STATE/connections/` using the default state location below unless overridden. The client leaves the original controller's lease record and timer alone. Keep that controller running.
+
+Connecting to a running worker requires no local model, volume names, bootstrap or deployment profile. If the client finds zero or multiple workers, check `prime --plain sandbox list` and your selected account. Use the original controller for a specific lease.
+
+## Launch a new worker
 
 This is the controller and host code, not a redistributable model appliance. You must supply the pinned model and compatible Substrate CUDA daemon. The ARM assembly and `.store` file are not CUDA executables.
 
-1. Use a Linux controller with Python 3.13, Git, curl, Bash, uv and an authenticated personal Prime CLI context. The tested SDK is `prime-sandboxes==0.5.28`. `outpost` defaults to the interpreter installed by `uv tool install prime`; set `OUTPOST_PYTHON` to an absolute path to a different interpreter with that SDK installed if needed. The SDK must be configured for personal scope, not a team. Do not copy tokens to the GPU.
+1. Install and authenticate Prime as described above. The deployment controller also needs curl. Keep Prime credentials on the controller.
 2. Run `./bootstrap "$HOME/outpost-runtime"` on the controller with a fresh directory. This downloads checksum-pinned Prime Agent 0.10.10 for x86_64, the tokenizer wheel, CPython 3.12.13 and version-pinned Python dependencies. It does not install the CUDA daemon, allocate resources or download a model. Use trusted package indexes. `kernel-x86_64.txt` is a version lock, not a hash lock.
 3. Obtain the matching production SUBI4ST store and INTELLECT-4 `tokenizer.json` for the controller. See [store format](https://github.com/HarleyCoops/Substrate/blob/28a9411c5a0e71e7df59be61d52367c245282cad/08-intellect4-pi5/store/FORMAT.md). The release pins are in `common.py` and `harness.py`. The packager reads only the store header and manifest; the archive contains the fingerprints, not the model tensors.
 4. Supply two private Prime volumes you control. One must expose `final/intellect-4-i4-iq1s-q8.gguf`; the second must expose `bin/i4-gpu-daemon-sm120`. Both are mounted read-only. The daemon is the specific Substrate Track 2 SM120 implementation, **not** stock llama.cpp. It must implement the JSON-line protocol used by `engine.py` and `batches.py`, including `generate_concurrent`; no alternative engine is downloaded or substituted. Source binaries and model files are separately licensed and not included.
@@ -15,6 +36,8 @@ The paid profile requests 8 vCPUs, 48 GiB RAM, 110 GiB local disk and one RTX PR
 
 The launcher records the UTC cutoff, sandbox ID and archive fingerprint locally. `status` reports provider state and, after initialization, live worker state. An idle workstation is ready for new prompts, not working on a background objective. `sync` includes `work/` and `sessions/` only; the temporary provider configuration and credentials are excluded. Checkpoint archives are private plaintext. Repository import and checkpoint sizes are bounded at 1 GiB and 30,000 entries. Large workspaces can be slow to sync. Save important files with `fetch` before the cutoff.
 
-If an `ask` fails, inspect the private request result and try `sync` before changing anything. A rejected tool frame does not prove the CLI did no previous work in the same request. The supervisor never replaces a preempted GPU on its own. The controller's `clone` fetches the public default branch into an isolated, temporary directory, compares its SHA, then transfers a plain archive without a Git credential. It does not follow changes to a repository after import.
+If an `ask` times out, the request may still be queued or running. Check `status`, inspect the private request result and try `sync` before submitting it again. A rejected tool frame can follow earlier successful work in the same request. The supervisor never replaces a preempted GPU on its own.
 
-For chat and on-host Git, rebuild older runtime bundles with `./bootstrap` in a fresh directory and update the runtime and tokenizer wheel paths in your profile. The worker imports Dulwich from the pinned kernel dependencies. Use `./outpost network workspacealberta` once per lease before selecting `--tools workspacealberta`. This step applies the two-domain policy to the sandbox. Chat does not enable network access itself. Inspect the worker status for `"chat": 1` before connecting. In the GPU sandbox, `cd /workspace/outpost` and run `./chat NAME` or `./chat NAME --tools workspacealberta`.
+The controller's `clone` fetches the public default branch into an isolated temporary directory, compares its SHA, then transfers a plain archive. Git uses the controller's HTTPS proxy, proxy exclusions and CA certificate settings. It does not inherit the user's Git configuration, credential helpers or tokens. No Git credentials or proxy settings go into the snapshot. Changes to the upstream repository do not update the imported files.
+
+For chat and on-host Git, rebuild older runtime bundles with `./bootstrap` in a fresh directory and update the runtime and tokenizer wheel paths in your profile. The worker imports Dulwich from the pinned kernel dependencies. To restrict outbound connections before selecting `--tools workspacealberta`, use `./outpost network workspacealberta`. This step applies the two-domain policy to the sandbox. Chat does not enable network access itself. Inspect the worker status for `"chat": 1` before connecting. In the GPU sandbox, `cd /workspace/outpost` and run `./chat NAME` or `./chat NAME --tools workspacealberta`.
