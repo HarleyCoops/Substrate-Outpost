@@ -118,8 +118,16 @@ def pack(out, profile):
             "workspace.py",
             "station.py",
             "engine.py",
+            "batches.py",
+            "outpost_tools.py",
+            "chat.py",
         ):
             add(name, (ROOT / name).read_bytes())
+        add(
+            "pa/python/lib/python3.12/site-packages/outpost_tools.py",
+            (ROOT / "outpost_tools.py").read_bytes(),
+        )
+        add("chat", (ROOT / "chat").read_bytes(), True)
         tok = Path(profile["tokenizer"])
         check(
             digest(tok)

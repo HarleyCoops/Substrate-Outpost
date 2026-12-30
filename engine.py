@@ -1,4 +1,4 @@
-"""Run on the GPU host. No network clients, downloads or package installs."""
+"""GPU inference host. The agent kernel owns any opt-in network tools."""
 
 import hashlib
 import json
@@ -147,6 +147,7 @@ def run():
     before = device()
     print("GPU", before, flush=True)
     import harness
+    from batches import CONTEXT, SLOTS, Batcher
     from station import serve
 
     binary = Path("/traces/bin/i4-gpu-daemon-sm120")
@@ -172,13 +173,13 @@ def run():
         "--kv-type",
         "f32",
         "-c",
-        "8192",
+        str(CONTEXT * SLOTS),
         "-b",
         "512",
         "-ub",
         "512",
         "--n-seq-max",
-        "1",
+        str(SLOTS),
         "-t",
         "8",
     ]
@@ -230,24 +231,8 @@ def run():
             print("Model ready", placement, flush=True)
             rpc(cmd="set_tracing", enabled=False)
 
-            def generate(p, cap, fixed):
-                check(0 < len(p) <= 8192 - cap, "context limit")
-                rpc(cmd="clear_seq", seq_id=-1)
-                extra = {"ignore_eos": True} if fixed else {"stop_tokens": [128016, 1]}
-                out = rpc(
-                    cmd="generate",
-                    seq_id=0,
-                    pos_start=0,
-                    clear_seq=True,
-                    prompt_tokens=p,
-                    max_new_tokens=cap,
-                    trace_out="",
-                    trace_format="bin",
-                    **extra,
-                )
-                return out["generated_tokens"], timing(out, p, cap, fixed)
-
-            serve(tok, generate, report)
+            with Batcher(rpc) as generate:
+                serve(tok, generate, report, slots=SLOTS)
             rpc(cmd="quit")
             check(proc.wait(timeout=30) == 0, "daemon exit")
         finally:

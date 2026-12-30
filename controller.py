@@ -24,6 +24,8 @@ from prime_sandboxes.models import VolumeMount
 
 from bundle import pack
 from common import check, digest, save
+from outpost_tools import HOSTS
+from outpost_tools import PROFILE as TOOL_PROFILE
 from workspace import label
 
 REMOTE = "/workspace/outpost"
@@ -151,12 +153,15 @@ def cli(argv=None):
         action="store_true",
         help="BILLABLE one spot GPU, maximum 300 minutes",
     )
-    for name in ("status", "stop", "sync", "ask", "clone", "restore", "fetch"):
+    subs.add_parser("network").add_argument("profile", choices=("off", TOOL_PROFILE))
+    for name in ("status", "stop", "sync", "ask", "chat", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
         if name not in ("status", "stop"):
             p.add_argument("session", type=label)
         if name == "ask":
             p.add_argument("prompt", help="use - for stdin")
+        if name in ("ask", "chat"):
+            p.add_argument("--tools", choices=[TOOL_PROFILE])
         if name == "clone":
             p.add_argument("repo")
             p.add_argument("commit")
@@ -203,10 +208,27 @@ def check_lease(client, sid):
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)
         and state.timeout_minutes == 300
-        and state.network_allowlist == [],
-        "not the running isolated Outpost",
+        and state.network_allowlist is not None
+        and sorted(state.network_allowlist) in ([], sorted(HOSTS)),
+        "not the running approved Outpost",
     )
     return state
+
+
+def network(client, sid, profile):
+    hosts = [] if profile == "off" else HOSTS
+    check(profile in ("off", TOOL_PROFILE), "unknown egress profile")
+    status = client.set_network(sid, allow=hosts)
+    for _ in range(30):
+        if status.applied:
+            check(
+                sorted(status.policy.allowlist) == sorted(hosts),
+                "unexpected network policy",
+            )
+            return hosts
+        time.sleep(1)
+        status = client.get_network(sid)
+    raise TimeoutError("network policy not confirmed")
 
 
 def deadline(start):
@@ -230,7 +252,7 @@ def upload(client, sid, file, remote):
     )
 
 
-def exchange(client, sid, root, job, source=None):
+def exchange(client, sid, root, job, source=None, *, interactive=False):
     ident = secrets.token_hex(12)
     folder = root / "requests" / ident
     folder.mkdir(parents=True)
@@ -255,7 +277,8 @@ def exchange(client, sid, root, job, source=None):
         sid, prefix + ".result", str(folder / "result.json"), timeout=40
     )
     response = json.loads((folder / "result.json").read_bytes())
-    check(response["ok"], response.get("error", "remote request failed"))
+    if not interactive:
+        check(response["ok"], response.get("error", "remote request failed"))
     if "download_sha" in response:
         tmp = folder / "download.tmp"
         client.download_file(sid, prefix + ".tgz", str(tmp), timeout=240)
@@ -401,6 +424,9 @@ def main():
             )
         return
     check_lease(client, sid)
+    if args.cmd == "network":
+        print("Allowed destinations", network(client, sid, args.profile))
+        return
     if args.cmd == "stop":
         (root / "stop").touch()
         for _ in range(24):
@@ -411,9 +437,19 @@ def main():
         release(client, sid, root)
         return
     session = label(args.session)
+    if args.cmd == "chat":
+        from chat import chat
+
+        def submit(message):
+            with (root / "submit.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                return exchange(client, sid, root, message, interactive=True)
+
+        chat(session, args.tools, submit)
+        return
     job = {"action": args.cmd, "session": session}
     with (root / "submit.lock").open("a") as lock, tempfile.TemporaryDirectory() as td:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_SH)
         check(
             command(client, sid, f"test -d {REMOTE}/queue && printf ready") == "ready",
             "not ready",
@@ -424,6 +460,8 @@ def main():
 
             job["prompt"] = sys.stdin.read(6001) if args.prompt == "-" else args.prompt
             check(0 < len(job["prompt"]) <= 6000, "prompt size")
+            if args.tools:
+                job["tools"] = args.tools
         elif args.cmd == "clone":
             source = Path(td) / "repo.tgz"
             repository(args.repo, args.commit, source)
