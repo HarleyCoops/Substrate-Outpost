@@ -1,8 +1,23 @@
 # Substrate Outpost
 
-**INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. You can replay a wrong answer down to the token and see which experts ran.**
+**Each Outpost runs the quantized 284B-parameter INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. You can replay a wrong answer down to the token and see which experts ran.**
 
 [Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+
+## Two Outposts, two Math-To-Manim experiments
+
+What does a viewer need to understand before an animation can explain a difficult idea? We gave [Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim) two film briefs and ran its Mythos pipeline in two independent Prime Intellect sandboxes. Each had its own copy of INTELLECT-4, Prime Agent 0.10.10 and a single RTX PRO 6000 Blackwell.
+
+**Run progress on 30 December 2026 at 22:25 UTC**
+
+| Film brief | Teaching goal | Latest verified output |
+| --- | --- | --- |
+| *The Tower of Twos* | Show in 3D why the slope of $e^x$ equals its height at every point. | Wrote the teaching plan (`01_intent.json`) and began mapping prerequisites. |
+| *Where the Poles May Live* | Explain why allowing extra poles at two disjoint sets of points leaves no extra pole allowed by both rules. | Wrote a map of **22 concepts and 34 links** (`02_knowledge_map.json`) and advanced to curriculum planning. |
+
+The second map connects a puzzle about two locked doors to a question about where a function can blow up. Each entry records why the concept matters and suggests a way to visualize it. That gives a teacher something concrete to review [before Mythos writes the curriculum and shot list](https://github.com/HarleyCoops/Math-To-Manim/blob/main/src/mythos/stages.py). Both films were still in planning at this check.
+
+Each experimental worker reported **four 49,152-token slots** and 93,085 MiB of GPU memory in use. Both verified the same 34,223 weight slices, used the [historical CUDA executable](cuda/#what-came-from-the-deployment) and offloaded all 44 layers including output. The [public launcher defaults](batches.py) remain four 8,192-token slots per GPU.
 
 ## The model got the date wrong
 
@@ -78,7 +93,7 @@ The live test returned `391`, carried it into the next request and downloaded a 
 | Files | Per-session workspace with `repo/` and `artifacts/` | Included in checkpoints, or fetch individually |
 | Python variables, KV cache | Not preserved across CLI processes | Not saved |
 
-The GPU worker stays up and dispatches independent sessions concurrently. Each chat turn starts a fresh official CLI process and reopens the named conversation. Disconnecting the chat client leaves submitted work on the host. INTELLECT-4 has an 8,192-token context. When a previous turn is too large, the harness keeps the question and final reply if they fit. Full tool events remain on disk. Each request can make up to eight direct Python calls and sixteen total action attempts. No public socket or ingress URL is needed.
+The GPU worker stays up and dispatches independent sessions concurrently. Each chat turn starts a fresh official CLI process and reopens the named conversation. Disconnecting the chat client leaves submitted work on the host. The default Outpost worker allocates 8,192 tokens per session. When a previous turn is too large, the harness keeps the question and final reply if they fit. Full tool events remain on disk. Each request can make up to eight direct Python calls and sixteen total action attempts. No public socket or ingress URL is needed.
 
 ## Chat on the rented machine
 
@@ -93,7 +108,7 @@ Use one message per line. Enter `/exit` to disconnect. Run the same command agai
 
 ### Concurrent sessions
 
-Use distinct session names in separate terminals. Four host threads can run Prime Agent and tool work concurrently. The scheduler serializes operations within a named session, including writes and checkpoints. A single GPU process owns one copy of the weights and four sequence slots with 8,192 tokens each.
+Use distinct session names in separate terminals. Four host threads can run Prime Agent and tool work concurrently. The scheduler serializes operations within a named session, including writes and checkpoints. A single GPU process owns one copy of the weights and four sequence slots.
 
 ```bash
 ./outpost chat research
