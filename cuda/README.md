@@ -116,7 +116,7 @@ print(list(ids[42 * 6 : 43 * 6]))
 - `replay_positions` takes `tokens`, optional `chunk_size` and `all_logits_argmax`. With tracing enabled, `scores_out` saves float32 selection scores shaped `[positions, 40, 256]` for learned layers 3–42. Layers 0–2 use hash routing. Scores are limited to 1,024 positions.
 - `trace_format` can be `bin` or `csv`. Binary records are 288 bytes on this target. For concurrent requests, use sequence ID and position to identify the row. CSV rows contain layer, batch length, token offset and six IDs. Use binary for multi-session analysis. The route buffer holds up to 65,536 positions. Each request resets its counters. `reset_trace_counters` also clears pending entries.
 
-Outpost disables expert tracing during ordinary chat. [Agent trajectories](../TRAJECTORIES.md) capture conversations and tool events separately. Neither kind of record establishes that changing an expert would change an answer.
+Outpost enables expert tracing during ordinary chat. The [interaction recorder](../RECORDING.md#live-interpretability) joins CUDA records to tool calls and results. Neither kind of record establishes that changing an expert would change an answer.
 
 ## Licensing
 

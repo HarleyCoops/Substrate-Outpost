@@ -77,7 +77,7 @@ def settings(profile):
     extra = ["--repo", repo] if repo else []
     subprocess.run([*cmd, "check", *extra], check=True, timeout=120)
     print(
-        "Automatic event capture and final checkpoints enabled.",
+        "Automatic event capture, CUDA expert routing and final checkpoints enabled.",
         "Private dataset " + repo
         if repo
         else "Local only. Set trace_repo for private Hub sync.",

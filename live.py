@@ -56,7 +56,9 @@ def inspect_worker(client, sid, worker=c.DEFAULT_WORKER):
         hashes = c.command(
             client,
             sid,
-            f"cd {c.REMOTE} && test -d queue && sha256sum " + " ".join(WORKER_FILES),
+            f"cd {c.REMOTE} && test -d queue && (sha256sum "
+            + " ".join(WORKER_FILES)
+            + " 2>/dev/null || printf missing)",
         )
         expected = [digest(ROOT / name) + "  " + name for name in WORKER_FILES]
         if hashes.splitlines() != expected:

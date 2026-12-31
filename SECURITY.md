@@ -24,4 +24,4 @@ On-host chat stores requests, responses, CLI events and session history on the l
 
 ## Automatic recording
 
-All sessions on the lease are included in [controller recording](RECORDING.md). The private local archive can include input, code, tool output and session history. Set access controls and retention accordingly. The automatic Hub publisher exports pseudonymous metadata only. Keep Hub credentials on the controller. Do not place secrets in the workspace or prompts.
+All sessions on the lease are included in [controller recording](RECORDING.md). The private local archive can include input, code, tool output and session history. Set access controls and retention accordingly. The automatic Hub publisher exports pseudonymous event metadata and binary expert selections to a private dataset. Local routing records include exact model tokens and can reveal private inputs, intermediate model text and tool output. Keep both archives private. Keep Hub credentials on the controller. Do not place secrets in the workspace or prompts.

@@ -148,6 +148,7 @@ def run():
     print("GPU", before, flush=True)
     import harness
     from batches import CONTEXT, SLOTS, Batcher
+    from routing import TracedRPC
     from station import serve
 
     binary = Path("/traces/bin/i4-gpu-daemon-sm120")
@@ -229,9 +230,10 @@ def run():
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
-            rpc(cmd="set_tracing", enabled=False)
+            traced = TracedRPC(rpc, report["engine_sha"])
+            report["expert_routing"] = "top6-43x6-v1"
 
-            with Batcher(rpc) as generate:
+            with Batcher(traced) as generate:
                 serve(tok, generate, report, slots=SLOTS)
             rpc(cmd="quit")
             check(proc.wait(timeout=30) == 0, "daemon exit")

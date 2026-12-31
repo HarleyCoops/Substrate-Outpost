@@ -30,12 +30,14 @@ def generate_batch(rpc, jobs):
     sessions = [request(i, *job) for i, job in enumerate(jobs)]
     rpc(cmd="clear_seq", seq_id=-1)
     if len(jobs) == 1:
-        out = rpc(cmd="generate", trace_out="", trace_format="bin", **sessions[0])
+        out = rpc(cmd="generate", **sessions[0])
         stats = timing(out, *jobs[0])
+        if "route_id" in out:
+            stats["route_id"] = out["route_id"]
         return [(out["generated_tokens"], dict(stats, batch_size=1))]
     start = time.monotonic()
     out = rpc(
-        cmd="generate_concurrent", sessions=sessions, trace_out="", trace_format="bin"
+        cmd="generate_concurrent", sessions=sessions
     )
     elapsed = (time.monotonic() - start) * 1000
     rows = {x["seq_id"]: x for x in out["sessions"]}
@@ -67,6 +69,10 @@ def generate_batch(rpc, jobs):
             "samples": len(values),
             "positions": row["pos_end"],
         }
+        if "route_id" in row:
+            stats["route_id"] = row["route_id"]
+        if out.get("serialized"):
+            stats["serialized"] = True
         results.append((values, stats))
     return results
 

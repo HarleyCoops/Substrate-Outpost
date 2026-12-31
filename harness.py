@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from common import check, digest
+from routing import link
 
 
 def tokenizer(path):
@@ -299,6 +300,7 @@ def invoke(folder, task, infer, local=False):
         srv.key = secrets.token_hex(32)
         srv.infer = infer
         srv.folder = folder
+        srv.route_stream = f"{folder.name}/turns/{save_to.name}/events.jsonl"
         srv.error = None
         cmd, env, wd = command(folder, task, srv.server_port, srv.key, local)
 
@@ -544,10 +546,14 @@ def ask(t, generate, folder, prompt, profile=None):
             check(cap >= 128, "context full; send a shorter prompt")
             output, stats = generate(ids, cap, False)
             turns.append(stats)
+            stream = handler.server.route_stream if stats.get("route_id") else ""
+            if calls and stream:
+                link(stats, stream, "feedback", [(calls[-1][0], None, None)])
             visible = []
             try:
                 name, value = parse(t, prefix + output, visible)
             except ValueError as exc:
+                link(stats, stream, "rejected")
                 if prefix or len(turns) > 16:
                     raise
                 # Never execute or echo malformed frames. Retain prior successful
@@ -570,11 +576,13 @@ def ask(t, generate, folder, prompt, profile=None):
                 continue
             cid = "call_" + secrets.token_hex(10)
             if final and name:
+                link(stats, stream, "rejected")
                 raise ValueError(
                     "No final answer. Tool limit reached, last call discarded."
                 )
             if not name:
                 check(value, "empty answer")
+                link(stats, stream, "answer")
                 visible_answer = value
                 send(handler, None, value, cid, len(ids), len(output))
                 return
@@ -593,6 +601,7 @@ def ask(t, generate, folder, prompt, profile=None):
             except (ValueError, RecursionError) as exc:
                 result = {"ok": False, "error": str(exc)[:240]}
             else:
+                link(stats, stream, "call", [(cid, output.index(128006), output.index(128007) + 1)])
                 calls.append((cid, args, name))
                 actions.append({"name": name, "arguments": value, "id": cid})
                 send(
@@ -605,6 +614,7 @@ def ask(t, generate, folder, prompt, profile=None):
                     "".join(visible),
                 )
                 return
+            link(stats, stream, "rejected")
             actions.append({"name": name, "arguments": value, "result": result})
             save_rejections(folder, actions)
             steps[-1] += observation(

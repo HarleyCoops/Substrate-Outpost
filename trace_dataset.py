@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from common import check, digest
-from lease_hub import SHARD, with_live
+from lease_hub import BINARY, ROUTE_SHARD, SHARD, with_live, with_routes
 from trace_decisions import CATEGORIES, CONFIDENCE, SIGNALS, VERSION, cached, signal
 from trace_store import home, salt
 
@@ -325,12 +325,14 @@ def publish(rows, repo):
         remote = api.dataset_info(repo)
         check(remote.private, "refusing a public repository")
         paths = {f.rfilename for f in remote.siblings} - {".gitattributes"}
-        live_paths = {p for p in paths if SHARD.fullmatch(p)}
+        live_paths = {p for p in paths if SHARD.fullmatch(p) or ROUTE_SHARD.fullmatch(p) or BINARY.fullmatch(p)}
         if live_paths:
             # The lease publisher owns only its live shards. Preserve the viewer
             # configuration during a reviewed-dataset refresh.
             card_path = folder / "README.md"
             card_path.write_text(with_live(card_path.read_text(), repo))
+            if any(ROUTE_SHARD.fullmatch(p) for p in paths):
+                card_path.write_text(with_routes(card_path.read_text()))
             meta["files"]["README.md"] = digest(card_path)
             (folder / "manifest.json").write_text(canonical(meta) + "\n")
         legacy_paths = paths - live_paths

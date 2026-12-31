@@ -35,7 +35,7 @@ The third generated token was `511`, which decodes to `19`. At the step that pre
 
 That tells us which experts participated. To learn whether one helped push the prediction toward “19” over “15”, the next experiment is to change one computation, replay the same prefix and measure how the two token scores move.
 
-**Try it yourself.** The [source release](cuda/) includes the original graph patch, a complete reconstructed C++ daemon, the pinned Blackwell build and [reference output](cuda/reference.txt). The original C++ file was empty in both archives. We compared the two executables with 12 layers on the GPU and the remaining weights memory-mapped on the host. The full-GPU workstation below ran the historical executable. Ordinary chat leaves expert tracing off.
+**Try it yourself.** The [source release](cuda/) includes the original graph patch, a complete reconstructed C++ daemon, the pinned Blackwell build and [reference output](cuda/reference.txt). The original C++ file was empty in both archives. We compared the two executables with 12 layers on the GPU and the remaining weights memory-mapped on the host. The full-GPU workstation below ran the historical executable. Ordinary chat now records expert routes by default.
 
 ## One model, four working sessions
 
@@ -53,7 +53,7 @@ In one test, four chats each asked Python to multiply a different pair of number
 
 The original worker reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. [Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
 
-[Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. You can collect either independently.
+[Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. The built-in recorder links the two by tool call ID and generation.
 
 ## Chat over SSH
 
@@ -132,9 +132,11 @@ The equivalent command inside the sandbox is `./chat alberta --tools workspaceal
 
 The profile permits the configured public repository and reviewed anonymous read-only operations listed in [outpost_tools.py](outpost_tools.py). A server adding a new tool does not grant access. Keep private data out of these sessions. Run `./outpost network off` after use to block new outbound connections for the entire lease. Omit `--tools` for ordinary workspace chat.
 
-## Automatic recording and recovery
+## Live interpretability and recovery
 
-Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync pseudonymous event metadata to the **live** view on a private Hugging Face dataset. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
+[Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests also record router selection scores. The daemon flushes at the end of each generation.
+
+Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
 
 ## Operator quick start
 
