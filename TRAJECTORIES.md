@@ -2,6 +2,10 @@
 
 The collector runs on a Linux controller and follows selected existing Prime leases. It uses each worker's Python interpreter to read retained Prime Agent events, then downloads a checksum-verified projection. It does not start a GPU, restart the model, change the network policy or install credentials on the worker.
 
+## Live events and reviewed turns
+
+New paid launches include [automatic event recording](RECORDING.md). Use `./outpost status` for the lease recorder or inspect `automatic` in `./outpost-traces status`. The Hub's live view can update before a long agent request finishes. The commands below operate the separate, optional completed-turn archive for classification and reviewed training text. Its watch lock, counts and stop command apply only to that workflow.
+
 ## Start collecting
 
 Use the [personal Prime account](SETUP.md#connect-from-a-second-computer) that owns the worker. Install the optional packages and sign in on the controller. The Codex CLI must be available on PATH for new classification decisions.

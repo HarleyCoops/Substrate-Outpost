@@ -34,6 +34,10 @@ Build the [SM120 CUDA daemon](cuda/) on Linux x86-64 and supply the pinned model
 
 The paid profile requests 8 vCPUs, 48 GiB RAM, 110 GiB local disk and one RTX PRO 6000 in the CUDA 12.8.1 Ubuntu 24.04 development image. Check [current pricing and spot terms](https://docs.primeintellect.ai/sandboxes/gpus) before launch. Availability is not a reservation. Keep the supervisor running, e.g. in tmux. Use `./outpost stop` for early release. If interrupted, inspect the specific ID in the current lease directory and confirm termination with `prime --plain sandbox list`. Never assume closing your client stopped billing.
 
+## Recording
+
+[Set up automatic recording](RECORDING.md) before preflight. Set `trace_repo` in the profile to your own private Hub dataset and sign in with `hf auth login` on the controller. Leave that field empty to capture locally only. New leases reserve the final three minutes for checkpointing and release.
+
 ## Operations
 
 The launcher records the UTC cutoff, sandbox ID and archive fingerprint locally. `status` reports provider state and, after initialization, live worker state. An idle workstation is ready for new prompts, not working on a background objective. `sync` includes `work/` and `sessions/` only; the temporary provider configuration and credentials are excluded. Checkpoint archives are private plaintext. Repository import and checkpoint sizes are bounded at 1 GiB and 30,000 entries. Large workspaces can be slow to sync. Save important files with `fetch` before the cutoff.

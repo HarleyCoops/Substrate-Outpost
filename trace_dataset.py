@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from common import check, digest
+from lease_hub import SHARD, with_live
 from trace_decisions import CATEGORIES, CONFIDENCE, SIGNALS, VERSION, cached, signal
 from trace_store import home, salt
 
@@ -324,7 +325,16 @@ def publish(rows, repo):
         remote = api.dataset_info(repo)
         check(remote.private, "refusing a public repository")
         paths = {f.rfilename for f in remote.siblings} - {".gitattributes"}
-        if paths:
+        live_paths = {p for p in paths if SHARD.fullmatch(p)}
+        if live_paths:
+            # The lease publisher owns only its live shards. Preserve the viewer
+            # configuration during a reviewed-dataset refresh.
+            card_path = folder / "README.md"
+            card_path.write_text(with_live(card_path.read_text(), repo))
+            meta["files"]["README.md"] = digest(card_path)
+            (folder / "manifest.json").write_text(canonical(meta) + "\n")
+        legacy_paths = paths - live_paths
+        if legacy_paths and not (live_paths and legacy_paths == {"README.md"}):
             check("manifest.json" in paths, "unmanaged dataset")
             prior = json.loads(
                 Path(
@@ -341,7 +351,7 @@ def publish(rows, repo):
             check(
                 prior["traces"] <= meta["traces"]
                 and prior["sft"] <= meta["sft"]
-                and paths <= set(meta["files"]) | {"manifest.json"},
+                and legacy_paths <= set(meta["files"]) | {"manifest.json"},
                 "refusing to shrink a dataset",
             )
             if prior == meta:

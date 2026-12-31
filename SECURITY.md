@@ -21,3 +21,7 @@ The optional `network workspacealberta` command replaces the lease-wide allowlis
 Only requests with `--tools workspacealberta` advertise the connectors and enable the server in Prime Agent settings. The adapter turns validated fields into literal arguments for a fixed kernel function. The kernel uses a shallow Git clone without checking out hooks, copying Git metadata or running repository programs. The MCP client uses anonymous HTTPS. The tool inventory is the intersection of current server declarations and reviewed read-only names. The model controls query values. Treat anything in the session as potentially disclosed to the configured service, including data in prior turns and workspace files. Use separate names for public research and private chats.
 
 On-host chat stores requests, responses, CLI events and session history on the leased machine. The interactive gateway client also stores requests and responses locally. Download checkpoints explicitly with `sync` before termination. Never expose the queue or session directories to other users.
+
+## Automatic recording
+
+All sessions on the lease are included in [controller recording](RECORDING.md). The private local archive can include input, code, tool output and session history. Set access controls and retention accordingly. The automatic Hub publisher exports pseudonymous metadata only. Keep Hub credentials on the controller. Do not place secrets in the workspace or prompts.

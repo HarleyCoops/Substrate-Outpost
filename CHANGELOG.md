@@ -1,5 +1,9 @@
 # Release notes
 
+## 2026-12-31 · Automatic lease recording
+
+Paid launches now start an event collector, sync metadata to the configured private Hub dataset and checkpoint all sessions before release. [Setup and recovery](RECORDING.md)
+
 ## 2026-12-30 · Blackwell CUDA source
 
 [Build the SM120 daemon](cuda/) and replay the Wow! signal test. This release pairs the recovered Substrate graph patch with a reconstructed daemon. The comparison ran with 12 layers offloaded. The original full-GPU deployment keeps its existing binary pin. Use `OUTPOST_ENGINE_SHA256` to pin a self-built executable. The worker supports four concurrent sequences, workspace chat and an opt-in Git and MCP profile.

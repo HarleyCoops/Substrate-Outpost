@@ -67,7 +67,7 @@ At `ssh>`, type a message and press Enter. Use `/paste` for multiple lines and f
 
 Chat sends each prompt through the worker's existing Prime Agent queue. The deployed worker controls which tools the agent can use. Chat shows the final answer and tool counts. If SSH drops during a request, reopen the same session to receive the pending answer. Ctrl-C detaches and leaves submitted work running.
 
-The worker retains conversation files and events for the lease. [Trace collection](TRAJECTORIES.md) requires a running controller watcher for that worker. Chat does not create automatic controller checkpoints. See [installation and backup](EXAMPLES.md#chat-inside-an-existing-sandbox) for older workers and the YOLO deployment.
+The [automatic recorder](RECORDING.md) includes SSH sessions. [Reviewed training exports](TRAJECTORIES.md) use a separate workflow. See [installation and backup](EXAMPLES.md#chat-inside-an-existing-sandbox) for older workers and the YOLO deployment.
 
 ## Connect to a running Outpost
 
@@ -104,7 +104,7 @@ cd /workspace/outpost
 ./chat lab
 ```
 
-Use one message per line. Enter `/exit` to disconnect. Run the same command again to resume. For access through the private gateway, use `./outpost chat lab` from this checkout. Both interfaces address the same session. Chat saves on the rented machine. Use `./outpost sync lab` to download a checkpoint before the lease ends. The lease supervisor still needs to stay running.
+Use one message per line. Enter `/exit` to disconnect. Run the same command again to resume. For access through the private gateway, use `./outpost chat lab` from this checkout. Both interfaces address the same session. Use `./outpost sync lab` for an immediate checkpoint in addition to automatic recovery. The lease supervisor still needs to stay running.
 
 ### Concurrent sessions
 
@@ -131,6 +131,10 @@ An operator can enable the WorkspaceAlberta profile for the active lease. From t
 The equivalent command inside the sandbox is `./chat alberta --tools workspacealberta`. For example, ask “Clone WorkspaceAlberta, connect to its MCP server and choose three tests. Report the evidence and any failures.” The model chooses the actions. On the rented machine, Prime Agent's kernel performs a shallow clone, exposes the tracked files in `repo/`, and uses its MCP client for live discovery, schema lookup and calls. Each step goes back to INTELLECT-4. Rejected calls return an error to the model without executing. The session records executed calls and results. Inspect `actions` in an `ask` response for per-call outcomes. A verified transcript can still contain rejected attempts or an inaccurate answer.
 
 The profile permits the configured public repository and reviewed anonymous read-only operations listed in [outpost_tools.py](outpost_tools.py). A server adding a new tool does not grant access. Keep private data out of these sessions. Run `./outpost network off` after use to block new outbound connections for the entire lease. Omit `--tools` for ordinary workspace chat.
+
+## Automatic recording and recovery
+
+Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync pseudonymous event metadata to the **live** view on a private Hugging Face dataset. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
 
 ## Operator quick start
 

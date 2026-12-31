@@ -9,6 +9,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import controller
+import lease_recorder
 import trace_dataset as dataset
 import trace_store as store
 from common import check, save
@@ -153,6 +155,9 @@ def main(argv=None):
     rows = list(store.records())
     if args.command == "status":
         result = summary(rows)
+        if (controller.STATE / "current").is_file():
+            root, _ = controller.active()
+            result["automatic"] = lease_recorder.status(root)
         path = store.home() / "watch.json"
         if path.exists():
             result["watch"] = json.loads(path.read_text())

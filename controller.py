@@ -23,6 +23,7 @@ from prime_sandboxes import (
 )
 from prime_sandboxes.models import VolumeMount
 
+import lease_recorder
 from bundle import pack
 from common import check, digest, engine_sha, save
 from outpost_tools import HOSTS
@@ -342,6 +343,7 @@ def supervise(client, settings, paid):
                 (prev / "released").exists(),
                 "an Outpost may already exist; check it before a new rental",
             )
+        recorder_cmd = lease_recorder.settings(settings)
         req = request(settings)
         for mount in req.volumes:
             v = client.volumes.get(mount.name)
@@ -373,7 +375,9 @@ def supervise(client, settings, paid):
         cutoff = datetime.fromtimestamp(finish, UTC).isoformat()
         save(out / "lease.json", {"stop_utc": cutoff, "archive_sha": digest(archive)})
         print("Hard stop (UTC):", cutoff, flush=True)
-        with lease(client, out, req) as sid:
+        with lease(client, out, req) as sid, lease_recorder.Recorder(
+            recorder_cmd, out, req.name, finish
+        ) as recorder:
             marker = STATE / "starting"
             marker.write_text(out.name + "\n")
             marker.replace(STATE / "current")
@@ -393,7 +397,9 @@ def supervise(client, settings, paid):
             print("Worker:", job.job_id, flush=True)
             failures = 0
             last = None
-            while time.time() < finish and not (out / "stop").exists():
+            drain = finish - lease_recorder.RESERVE
+            while time.time() < drain and not (out / "stop").exists():
+                recorder.start()
                 try:
                     state = command(
                         client,
@@ -424,9 +430,9 @@ def supervise(client, settings, paid):
                     print("Worker:", state, flush=True)
                     last = state
                 for _ in range(15 if state == "ready" else 4):
-                    if (out / "stop").exists() or time.time() >= finish:
+                    if (out / "stop").exists() or time.time() >= drain:
                         break
-                    time.sleep(min(1, max(0, finish - time.time())))
+                    time.sleep(min(1, max(0, drain - time.time())))
 
 
 def main():
@@ -436,6 +442,7 @@ def main():
     check(not client.client.config.team_id, "select personal scope")
     if args.cmd == "start":
         settings = json.loads(PROFILE.read_bytes())
+        lease_recorder.handle_shutdown()
         supervise(client, settings, args.rent_five_hours)
         return
     if not (STATE / "current").exists() and args.cmd == "status":
@@ -443,6 +450,7 @@ def main():
         return
     root, sid = active()
     if args.cmd == "status":
+        print("Collector", json.dumps(lease_recorder.status(root)))
         state = client.get(sid)
         print(
             state.status,
@@ -465,12 +473,19 @@ def main():
         return
     if args.cmd == "stop":
         (root / "stop").touch()
-        for _ in range(24):
+        for _ in range(lease_recorder.RESERVE + 25):
             if (root / "released").exists():
                 print((root / "released").read_text().strip())
                 return
             time.sleep(1)
-        release(client, sid, root)
+        # A live supervisor owns the final flush and deletion.
+        with (STATE / "supervisor.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("shutdown still in progress, check status") from None
+            if not (root / "released").exists():
+                release(client, sid, root)
         return
     submit(client, sid, root, args)
 
