@@ -11,6 +11,24 @@ import lease_capture
 
 
 class Frames(unittest.TestCase):
+    def test_incomplete_final_response(self):
+        self.assertFalse(h.completed_answer(0, "length", "(no output)"))
+        self.assertFalse(h.completed_answer(0, "length", "partial"))
+        self.assertFalse(h.completed_answer(0, "stop", " (no output) "))
+        self.assertFalse(h.completed_answer(1, "stop", "answer"))
+        self.assertTrue(h.completed_answer(0, "stop", "answer"))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "events.jsonl"
+            path.write_text("".join(json.dumps({
+                "type": "message_end",
+                "message": {"role": "assistant", "stopReason": reason, "content": parts}
+            }) + "\n" for reason, parts in [
+                ("toolUse", [{"type": "text", "text": "working"}]),
+                ("length", []),
+            ]))
+            answer, _, stop, _, _ = h._extract_events(path)
+            self.assertEqual((answer, stop), ("", "length"))
+
     def test_structure(self):
         class Tokens:
             def decode(self, ids, **kw):

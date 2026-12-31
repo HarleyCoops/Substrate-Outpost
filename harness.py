@@ -718,7 +718,8 @@ def _extract_events(events_path):
     answer = ""
     reasoning = ""
     stop_reason = None
-    for msg in reversed(assistants):
+    # A missing final answer must never fall back to a prior tool turn.
+    for msg in assistants[-1:]:
         parts = msg.get("content") or []
         txt = "".join(
             p.get("text", "")
@@ -730,12 +731,15 @@ def _extract_events(events_path):
             for p in parts
             if isinstance(p, dict) and p.get("type") in ("thinking", "reasoning")
         ).strip()
-        if txt or rtxt:
-            answer = txt
-            reasoning = rtxt
-            stop_reason = msg.get("stopReason")
-            break
+        answer = txt
+        reasoning = rtxt
+        stop_reason = msg.get("stopReason")
     return answer, reasoning, stop_reason, actions, assistants
+
+
+def completed_answer(rc, stop_reason, answer):
+    """A finished response is separate from verification of the requested artifact."""
+    return rc == 0 and stop_reason == "stop" and answer.strip() not in ("", "(no output)")
 
 
 def ask(
@@ -827,7 +831,7 @@ def ask(
         "session": saved[-1].name if saved else "",
         "turns": turns,
         "actions": actions,
-        "verified": rc == 0 and bool(answer),
+        "verified": completed_answer(rc, stop_reason, answer),
     }
 
 

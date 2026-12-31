@@ -12,6 +12,40 @@ Outpost runs the complete quantized model, [Prime Agent](https://github.com/Prim
 
 The runtime checks the 67,893,579,968-byte IQ1_S/Q8 GGUF against its SHA-256 and all 34,223 slice fingerprints from a SUBI4ST manifest. It checks that CUDA reports all 44 layers offloaded, including output, and measures the increase in VRAM usage. [Hardware and dependencies](SETUP.md)
 
+## What did the agent actually produce?
+
+On December 31, 2026, we asked the native Prime Agent harness to make a Math-To-Manim film on one RTX PRO 6000 Blackwell. **The agent produced no new video.** After 63 minutes and 48 seconds, it reached the generation limit. The artifacts directory was empty. All 19 MP4s in the workspace came from the downloaded repository.
+
+One example shows why provenance matters. The copy of *The Mix That Cannot Kill a Pole* matched the [November 22 MP4](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/assets/pole-survives-the-mix.mp4) byte for byte. Its [production notes](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/pole-survives-the-mix/README.md#L82-L89) credit a Claude Fable 5.2 operator session and the Mythos harness. INTELLECT-4 inspected the existing work.
+
+| Evidence | What we observed |
+| --- | --- |
+| Model | 54 generations, including three recovery passes |
+| Tool calls | 47 attempts. The harness flagged three unavailable tool names. Two other calls returned Python tracebacks despite reporting success. |
+| Dataset | 241 event records in the private Hugging Face dataset, grouped into 48 Verifiers v1 traces in Prime Traces |
+| Routing | Disabled on that worker. The run supplies a behavioral baseline only. |
+| Outcome | The old harness accepted a nonempty placeholder. No film passed an artifact check. No reward was assigned. |
+
+## From tool calls to expert routes
+
+New Outpost launches enable the CUDA route recorder before the first request. Every newly forwarded position contributes a 288-byte packet containing six expert IDs at each of 43 layers. That is **258 selections per position**. The recorder links the positions that predicted a tool call to its execution result and the generation that received the feedback. Cached positions point back to the original generation. The daemon flushes at the end of each generation.
+
+| Where to look | What you can inspect |
+| --- | --- |
+| Private controller archive | The actual prompt and response, tool arguments and outputs, token sequence, expert IDs and available router scores |
+| Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
+| Personal Prime Traces workspace | Redacted call timeline and errors, plus the same packet bytes and Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
+
+The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. A fresh traced agent run still needs to verify the complete path on the live service. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
+
+### How this could become an RL environment
+
+The next step is to identify a reproducible task, freeze the starting files and advertised tool definitions, and define a test for success before collecting new attempts. For a file-producing task, check the new file independently and compare it with the initial workspace. A tool returning successfully is only one observation. Keep held-out tasks separate from examples used to design the grader.
+
+A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) can package those inputs and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Keep the private observations in [Prime Traces](https://docs.primeintellect.ai/traces/uploading). The current records have training disabled and supply no reward. Review them before using them to develop training examples.
+
+**One GPU covers the Outpost inference experiment.** The model, agent and tools share the rented host. A separate controller collects and publishes evidence. [Model Factory](https://docs.primeintellect.ai/model-factory/overview) provides the training and evaluation services. Its [starter RL configuration](https://docs.primeintellect.ai/hosted-training/getting-started) allocates a trainer GPU and an inference GPU. We have not trained this quantized 284B model on one card.
+
 ## Connect to a running Outpost
 
 From a Linux checkout with [Prime installed and authenticated](SETUP.md#connect-from-a-second-computer), run the following commands. Use the personal account that owns the sandbox.
@@ -36,7 +70,7 @@ The live test returned `391`, carried it into the next request and downloaded a 
 | Files | Per-session workspace with `repo/` and `artifacts/` | Included in checkpoints, or fetch individually |
 | Python variables, KV cache | Not preserved across CLI processes | Not saved |
 
-The host is long-lived, not a permanently running chat process. Each `ask` starts a fresh official CLI process. The model sees recent complete history blocks within an 8,192-token context; earlier messages can remain on disk without fitting the prompt. One request at a time, up to eight approved REPL calls per request. No public socket or ingress URL is needed.
+Each `ask` starts a new Prime Agent CLI process against a persistent loopback model server. By default four slots each have a 49,152-token context. The batcher can reuse a matching cached prefix. Prime Agent may compact older history.
 
 ## Live interpretability and recovery
 
@@ -72,7 +106,9 @@ For a pinned public repository, run `./outpost clone lab OWNER/REPO FULL_HEAD_SH
 
 ## Scope of this build
 
-The official CLI executes approved `python_repl` operations: bounded integer arithmetic, small text reads, directory listings and literal text writes. The policy accepts one expression or the documented directory-listing form. It does not enable shell commands, package installation, arbitrary Python, direct Git pushes, or video rendering. A generated `.py` file is a candidate artifact, not evidence that a scene rendered. Use isolated review and validation before executing returned code. See [security boundaries](SECURITY.md).
+This branch runs the native Prime Agent harness. Its Python kernel can access the worker filesystem, processes and network. Check the tools actually advertised by the provider. A shell helper in Python may be available even when there is no separate shell tool. Installed libraries and renderers depend on the worker image.
+
+The `verified` field on a new `ask` receipt checks for a normal stop, a successful process exit and a nonempty answer other than the placeholder. Verify generated artifacts separately.
 
 A controller failure or spot eviction can interrupt work. This is one lease, not an auto-renewing service. A five-hour wall clock includes provisioning and startup. The supervisor requests deletion on exit; the provider timeout is a second safeguard. There is no automatic paid retry.
 
