@@ -83,6 +83,34 @@ from datasets import load_dataset
 events = load_dataset("YOUR_HF_USERNAME/Substrate-Outpost-Trajectories", "live", split="events")
 ```
 
+## Prime Traces
+
+Outpost uses [Verifiers v1 trace JSONL](https://docs.primeintellect.ai/traces/uploading) for portable observations. One line is an independently readable trace document. The extension `info.outpost` carries the same pseudonymous event rows and validated expert packets used by the private Hugging Face dataset. This workflow uses Prime Traces directly. It requires no Environment Hub package, reward function, trainer or separate model.
+
+Set `"prime_traces": true` beside `trace_repo` on the controller to enable both destinations. The default for a fresh installation is off. Use your personal Prime workspace with trace read and write permissions. The launcher checks access and selects a Python environment with [the pinned SDK and Verifiers](requirements-prime-traces.txt). If you set `OUTPOST_TRACE_PYTHON`, install those requirements in that interpreter. Keep the recording directory private. [Prime workspace storage limits](https://docs.primeintellect.ai/traces/pricing-and-settings) apply.
+
+After Hugging Face acknowledges a revision, the controller writes a JSONL batch under `prime-traces/` in the local archive and submits it to one Prime run named by the lease pseudonym. Check `./outpost status` for the run ID, counts and latest receipts. A failed upload keeps its original file for retry. The next poll retries the identical bytes before advancing. Capturing locally continues when either service is unavailable.
+
+```bash
+prime traces list --runs -c source=substrate-outpost
+prime traces list --run-id "$run_id" --has-error
+prime traces get --runs "$run_id" --output json
+python3 prime_observations.py --inspect "$trace_id" --layer 42 --position 10
+```
+
+For an existing archive, use the Python environment with the recorder requirements. The following command stages the remaining acknowledged rows without uploading them. Omit `--dry-run` to publish. Use `--watch` only when another process is already collecting to Hugging Face without the built-in Prime mirror.
+
+```bash
+python3 prime_observations.py --root "$archive" --repo "$repo" --dry-run
+```
+
+### Reading substrate.outpost.v1
+
+* The run uses the Verifiers evaluation category for observations. The exporter disables training, marks each trace as observation only and supplies no reward. A failed tool event marks its segment as having an error. It says nothing about the quality of the final answer.
+* Each segment ends at a turn boundary or a publication boundary. A long interaction can produce multiple segments. The publisher joins a call and its packet by explicit call ID when both arrive together. Late outcomes, unpaired forwards and partial turns remain independently addressable by their generation, stream and call IDs. Use the recorded message time when available. The fallback clock is the controller publication time. Node times are approximate and cannot measure tool latency.
+* `info.outpost.hf` identifies the dataset and exact revision. `events` holds the live rows. `routing` holds packet metadata, call links and outcome references. `packets` includes the base64-encoded 288-byte records, relative Hub path and SHA-256 for each generation. The reader verifies the checksum and slot positions before showing the six IDs at the selected layer. A missing packet stays missing. Never infer activation from a tool name or a timestamp.
+* The standard viewer can display redacted messages, tool status, errors and numeric metrics. The Outpost reader decodes the custom binary field. Expert selection alone does not measure an expert's contribution. Full router score matrices, private token sequences, original prompts, arguments and outputs remain outside both remote exports.
+
 ## Stop, restore and retry
 
 Use `./outpost stop` for a managed shutdown. On an ordinary stop, interrupt, worker exit or planned expiry, the supervisor gives the recorder up to three minutes to drain events, save recovery and full archives, verify checksums, and sync outstanding metadata. The final three minutes of the five-hour ceiling are reserved for this work. The GPU is released even if sync fails. Confirm `finished` in `collector.json` and inspect the archive manifests for skipped files or errors. A spot eviction, forced termination, controller outage or large transfer can leave an incomplete checkpoint. An active workspace may change during capture.

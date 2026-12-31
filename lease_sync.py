@@ -13,6 +13,7 @@ from pathlib import Path
 
 import controller as c
 import lease_hub
+import prime_observations
 import route_dataset
 from common import check, digest, save
 from lease_recorder import RESERVE
@@ -136,7 +137,7 @@ def capture(client, sid, root, db):
     }
 
 
-def cycle(client, sid, root, db, repo, final=False):
+def cycle(client, sid, root, db, repo, final=False, prime=False):
     path = root / "collector.json"
     state = {"time": int(time.time()), "status": "finalizing" if final else "watching"}
 
@@ -153,6 +154,8 @@ def cycle(client, sid, root, db, repo, final=False):
     def sync():
         attempt("capture", lambda: capture(client, sid, root, db))
         attempt("publish", lambda: upload(db, root, repo))
+        if prime:
+            attempt("prime", lambda: prime_observations.mirror(root, db, repo))
 
     sync()
     recovery = root / "recovery" / "manifest.json"
@@ -177,7 +180,7 @@ def cycle(client, sid, root, db, repo, final=False):
     return state
 
 
-def follow(root, worker, repo, interval):
+def follow(root, worker, repo, interval, prime=False):
     check(interval >= 30, "minimum poll interval 30 seconds")
     sid = label((root / "sandbox.id").read_text().strip())
     client = c.SandboxClient(c.APIClient())
@@ -196,7 +199,7 @@ def follow(root, worker, repo, interval):
                     or (root / "stop").exists()
                     or time.time() >= cutoff - RESERVE
                 )
-                state = cycle(client, sid, root, db, repo, final)
+                state = cycle(client, sid, root, db, repo, final, prime)
                 print(json.dumps(state), flush=True)
                 if final:
                     return
@@ -218,9 +221,17 @@ def main():
     parser.add_argument("--root", type=Path)
     parser.add_argument("--worker")
     parser.add_argument("--repo")
+    parser.add_argument("--prime-traces", action="store_true")
     parser.add_argument("--interval", type=int, default=90)
     args = parser.parse_args()
+    check(not args.prime_traces or args.repo, "Prime Traces needs trace_repo")
     if args.action == "check":
+        if args.prime_traces:
+            from verifiers.v1.trace import WireTrace
+
+            check(WireTrace is not None, "missing verifiers")
+            with prime_observations.connection() as client:
+                client.list(limit=1, context=prime_observations.CONTEXT)
         if args.repo:
             api = lease_hub.identity(args.repo)
             if api.repo_exists(args.repo, repo_type="dataset"):
@@ -237,10 +248,16 @@ def main():
         )
         with (args.root / "collector.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            print(upload(database(args.root), args.root, args.repo))
+            db = database(args.root)
+            try:
+                print(upload(db, args.root, args.repo))
+                if args.prime_traces:
+                    print(prime_observations.mirror(args.root, db, args.repo))
+            finally:
+                db.close()
     else:
         check(args.worker, "worker name required")
-        follow(args.root, args.worker, args.repo, args.interval)
+        follow(args.root, args.worker, args.repo, args.interval, args.prime_traces)
 
 
 if __name__ == "__main__":

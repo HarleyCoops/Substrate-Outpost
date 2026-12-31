@@ -15,3 +15,5 @@ Report a vulnerability privately to the maintainer. Do not post transcripts, cre
 ## Automatic recording
 
 All sessions on the lease are included in [controller recording](RECORDING.md). The private local archive can include input, code, tool output and session history. Set access controls and retention accordingly. The automatic Hub publisher exports pseudonymous event metadata and binary expert selections to a private dataset. Local routing records include exact model tokens and can reveal private inputs, intermediate model text and tool output. Keep both archives private. Keep Hub credentials on the controller. Do not place secrets in the workspace or prompts.
+
+The optional [Prime Traces mirror](RECORDING.md#prime-traces) sends redacted observations and the same binary expert selections to the personal Prime workspace. It includes the private Hugging Face dataset name and revision. Keep the local JSONL batches, pseudonym keys, and account credentials outside Git.
