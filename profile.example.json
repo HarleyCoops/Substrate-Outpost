@@ -5,5 +5,7 @@
   "store": "/absolute/path/to/intellect-4-i4-iq1s-q8.store",
   "tokenizer": "/absolute/path/to/tokenizer.json",
   "runtime": "/absolute/path/to/agent-bundle",
-  "tokenizers_wheel": "/absolute/path/to/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+  "tokenizers_wheel": "/absolute/path/to/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "trace_repo": "YOUR_HF_USERNAME/Substrate-Outpost-Trajectories",
+  "trace_interval": 90
 }

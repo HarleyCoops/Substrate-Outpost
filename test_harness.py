@@ -1,10 +1,13 @@
+import functools
 import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import harness as h
+import lease_capture
 
 
 class Frames(unittest.TestCase):
@@ -61,7 +64,7 @@ class Frames(unittest.TestCase):
             session = Path(d) / "smoke"
             requests = []
 
-            def replay(p, handler):
+            def replay(p, handler, *, run_id=None):
                 requests.append(p)
                 if len(requests) == 1:
                     h.send(
@@ -79,9 +82,27 @@ class Frames(unittest.TestCase):
                     )
                     h.send(handler, None, record["answer"], None, 0, 0)
                 else:
-                    handler.send_error(400, "capture complete")
+                    h.send(handler, None, record["answer"], None, 0, 0)
 
-            first = h.invoke(session, "Use Python for 17 times 23.", replay, local=True)
+            def invoke(folder, prompt):
+                with (
+                    h.OpenAIServer(None, None) as server,
+                    patch.object(server._httpd, "handle_chat", replay),
+                    patch.object(
+                        h, "command", functools.partial(h.command, local=True)
+                    ),
+                ):
+                    return h.ask(None, None, folder, prompt, server=server, timeout=90)
+
+            first = invoke(session, "Use Python for 17 times 23.")
+            (stream,) = (session / "turns").glob("*/events.jsonl")
+            events = [
+                lease_capture.project(json.loads(line))
+                for line in stream.read_text().splitlines()
+            ]
+            self.assertTrue(
+                any(e and e["event"] == "tool_execution_end" for e in events)
+            )
             self.assertEqual(first["answer"], record["answer"])
             self.assertEqual(first["calls"], 1)
             self.assertTrue(first["session"])
@@ -91,8 +112,8 @@ class Frames(unittest.TestCase):
             restored = Path(d) / "restored"
             snapshot(session, archive)
             unpack(archive, restored, restore=True)
-            with self.assertRaises(ValueError):
-                h.invoke(restored, "What number did you get?", replay, local=True)
+            second = invoke(restored, "What number did you get?")
+            self.assertEqual(second["answer"], record["answer"])
             self.assertGreaterEqual(len(requests), 3)
             roles = [m["role"] for m in requests[2]["messages"]]
             print("resumed CLI roles:", roles)

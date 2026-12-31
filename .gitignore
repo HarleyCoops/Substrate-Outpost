@@ -19,3 +19,7 @@ sessions/
 queue/
 artifacts/
 .sandbox*
+*.sqlite3*
+event.key
+*.part
+lease-*/

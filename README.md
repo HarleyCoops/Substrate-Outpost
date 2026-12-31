@@ -38,6 +38,10 @@ The live test returned `391`, carried it into the next request and downloaded a 
 
 The host is long-lived, not a permanently running chat process. Each `ask` starts a fresh official CLI process. The model sees recent complete history blocks within an 8,192-token context; earlier messages can remain on disk without fitting the prompt. One request at a time, up to eight approved REPL calls per request. No public socket or ingress URL is needed.
 
+## Automatic recording and recovery
+
+Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync pseudonymous event metadata to the **live** view on a private Hugging Face dataset. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
+
 ## Operator quick start
 
 To launch a new worker, [set up the private runtime and credentials](SETUP.md). New rentals request unrestricted outbound network access. Existing sandboxes retain their Prime network policies. See the [security boundaries](SECURITY.md) before launching.
