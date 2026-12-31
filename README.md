@@ -1,10 +1,44 @@
 # Substrate Outpost
 
-**Each Outpost runs the quantized 284B-parameter INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. You can replay a wrong answer down to the token and see which experts ran.**
+**Each Outpost runs the quantized 284B-parameter INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. When a tool call fails, inspect which experts predicted its tokens.**
 
-[Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+[Run evidence](#what-did-the-agent-actually-produce) · [Expert tracing](#from-tool-calls-to-expert-routes) · [Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
 
-## Two Outposts, two Math-To-Manim experiments
+## What did the agent actually produce?
+
+On December 31, 2026, we asked the native Prime Agent harness to make a Math-To-Manim film on one RTX PRO 6000 Blackwell. **The agent produced no new video.** After 63 minutes and 48 seconds, it reached the generation limit. The artifacts directory was empty. All 19 MP4s in the workspace came from the downloaded repository.
+
+One example shows why provenance matters. The copy of *The Mix That Cannot Kill a Pole* matched the [November 22 MP4](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/assets/pole-survives-the-mix.mp4) byte for byte. Its [production notes](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/pole-survives-the-mix/README.md#L82-L89) credit a Claude Fable 5.2 operator session and the Mythos harness. INTELLECT-4 inspected the existing work.
+
+| Evidence | What we observed |
+| --- | --- |
+| Model | 54 generations, including three recovery passes |
+| Tool calls | 47 attempts. The harness flagged three unavailable tool names. Two other calls returned Python tracebacks despite reporting success. |
+| Dataset | 241 event records in the private Hugging Face dataset, grouped into 48 Verifiers v1 traces in Prime Traces |
+| Routing | Disabled on that worker. The run supplies a behavioral baseline only. |
+| Outcome | The old harness accepted a nonempty placeholder. No film passed an artifact check. No reward was assigned. |
+
+## From tool calls to expert routes
+
+New Outpost launches enable the CUDA route recorder before the first request. Every newly forwarded position contributes a 288-byte packet containing six expert IDs at each of 43 layers. That is **258 selections per position**. The recorder links the positions that predicted a tool call to its execution result and the generation that received the feedback. Cached positions point back to the original generation. The daemon flushes at the end of each generation.
+
+| Where to look | What you can inspect |
+| --- | --- |
+| Private controller archive | The actual prompt and response, tool arguments and outputs, token sequence, expert IDs and available router scores |
+| Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
+| Personal Prime Traces workspace | Redacted call timeline and errors, plus the same packet bytes and Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
+
+The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. A fresh traced agent run still needs to verify the complete path on the live service. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
+
+### How this could become an RL environment
+
+The next step is to identify a reproducible task, freeze the starting files and advertised tool definitions, and define a test for success before collecting new attempts. For a file-producing task, check the new file independently and compare it with the initial workspace. A tool returning successfully is only one observation. Keep held-out tasks separate from examples used to design the grader.
+
+A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) can package those inputs and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Keep the private observations in [Prime Traces](https://docs.primeintellect.ai/traces/uploading). The current records have training disabled and supply no reward. Review them before using them to develop training examples.
+
+**One GPU covers the Outpost inference experiment.** The model, agent and tools share the rented host. A separate controller collects and publishes evidence. [Model Factory](https://docs.primeintellect.ai/model-factory/overview) provides the training and evaluation services. Its [starter RL configuration](https://docs.primeintellect.ai/hosted-training/getting-started) allocates a trainer GPU and an inference GPU. We have not trained this quantized 284B model on one card.
+
+## Earlier Math-To-Manim experiments
 
 What does a viewer need to understand before an animation can explain a difficult idea? We gave [Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim) two film briefs and ran its Mythos pipeline in two independent Prime Intellect sandboxes. Each had its own copy of INTELLECT-4, Prime Agent 0.10.10 and a single RTX PRO 6000 Blackwell.
 
@@ -142,7 +176,7 @@ Every paid launch starts a collector on the controller. It saves visible respons
 
 ## Operator quick start
 
-To launch a new worker, [set up the private runtime and credentials](SETUP.md). New rentals request unrestricted outbound network access. Existing sandboxes retain their Prime network policies. See the [security boundaries](SECURITY.md) before launching.
+To launch a new worker, [set up the private runtime and credentials](SETUP.md). Check the network policy for your selected worker and tool profile. See the [security boundaries](SECURITY.md) before launching.
 
 ```bash
 ./outpost start                    # package + capacity check only
