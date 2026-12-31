@@ -123,6 +123,10 @@ class TracedRPC:
             raw = tmp.read_bytes()
             groups = split_packets(raw, intervals)
             scores = {slot: bytearray() for slot in groups}
+            # The historical daemon accepts scores_out for replay but may
+            # emit only the route file on generate. Never invent scores.
+            if score_status == "captured" and not score_file.exists():
+                score_status = "unavailable"
             if score_status == "captured":
                 check(
                     score_file.stat().st_size == len(raw) // PACKET.size * SCORE_SIZE,

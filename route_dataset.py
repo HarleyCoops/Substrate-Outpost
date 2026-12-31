@@ -101,7 +101,8 @@ def validate(db, obj):
             )
         else:
             check(
-                obj["score_status"] in ("capacity", "disk") and not scores,
+                obj["score_status"] in ("capacity", "disk", "unavailable")
+                and not scores,
                 "bad score status",
             )
         db.execute(

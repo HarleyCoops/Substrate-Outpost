@@ -73,6 +73,81 @@ def project(event):
         return {"event": kind, "error": event.get("error") or event.get("message")}
 
 
+def interactive_rows(obj, calls):
+    """Project saved Prime Agent messages from a terminal without an event feed."""
+    if obj.get("type") != "message":
+        return []
+    msg = obj["message"]
+    role = msg["role"]
+    if role in ("user", "assistant"):
+        calls.clear()
+        rows = [project({"type": "message_end", "message": msg})]
+        if role == "assistant":
+            content = msg.get("content")
+            for item in content if isinstance(content, list) else []:
+                if item.get("type") == "toolCall":
+                    calls[item["id"]] = item
+            if not calls and msg.get("stopReason") in {
+                "stop",
+                "length",
+                "aborted",
+                "error",
+            }:
+                rows.append({"event": "turn_end"})
+        return rows
+    if role != "toolResult":
+        return []
+    cid = msg["toolCallId"]
+    if cid not in calls:
+        return []
+    # A saved declaration alone is not evidence the tool ran. Only emit the
+    # pair once the matching result arrives. No execution time is inferred.
+    result = project(
+        {
+            "type": "tool_execution_end",
+            "toolCallId": cid,
+            "toolName": msg["toolName"],
+            "isError": msg["isError"],
+            "result": msg,
+        }
+    )
+    item = calls.pop(cid)
+    rows = [
+        {
+            "event": "tool_execution_start",
+            "call": cid,
+            "tool": item.get("name"),
+            "args": item.get("arguments"),
+        },
+        result,
+    ]
+    if not calls:
+        rows.append({"event": "turn_end"})
+    return rows
+
+
+def terminal_limit(file):
+    """Return the byte boundary of the last completed user request."""
+    end = pos = 0
+    for line in file:
+        if not line.endswith(b"\n"):
+            break
+        pos += len(line)
+        try:
+            obj = json.loads(line)
+            msg = obj.get("message", {})
+            if (
+                obj.get("type") == "message"
+                and msg.get("role") == "assistant"
+                and msg.get("stopReason") in {"stop", "error", "aborted", "length"}
+            ):
+                end = pos
+        except (ValueError, AttributeError):
+            continue
+    file.seek(0)
+    return end
+
+
 def collect(root, out, offsets):
     invalid = pending = 0
     for session in sessions(root):
@@ -80,6 +155,17 @@ def collect(root, out, offsets):
         sources = [session / "rejections.jsonl"]
         if turns.is_dir() and not turns.is_symlink():
             sources.extend(sorted(turns.glob("*/events.jsonl")))
+        # Older direct SSH chats have no turns feed. Newer providers already
+        # supply direct API observations in the routing spool.
+        saved = session / "sessions"
+        if (
+            session.name == "interactive"
+            and not turns.exists()
+            and not (root.parent / "routing").exists()
+            and saved.is_dir()
+            and not saved.is_symlink()
+        ):
+            sources.extend(sorted(saved.glob("*.jsonl")))
         for path in sources:
             if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
                 continue
@@ -89,8 +175,24 @@ def collect(root, out, offsets):
                 if offset > os.fstat(f.fileno()).st_size:
                     invalid += 1
                     continue
+                terminal = path.parent == saved
+                limit = None
+                if terminal and (session / ".publish-on-stop").is_file():
+                    limit = terminal_limit(f)
+                    if limit <= offset:
+                        continue
+                calls = {}
+                cursor = offset
+                # Replay call context locally across polls. Transfer only the
+                # new suffix of each append-only transcript.
+                if terminal:
+                    if cursor == os.fstat(f.fileno()).st_size:
+                        continue
+                    offset = 0
                 f.seek(offset)
                 for line in f:
+                    if limit is not None and offset >= limit:
+                        break
                     if not line.endswith(b"\n"):
                         pending += 1
                         break
@@ -98,20 +200,29 @@ def collect(root, out, offsets):
                     offset += len(line)
                     try:
                         obj = json.loads(line)
-                        row = (
-                            {
-                                "event": "rejection",
-                                "error": obj.get("result"),
-                                "tool": obj.get("name"),
-                            }
-                            if path.name == "rejections.jsonl"
-                            else project(obj)
-                        )
+                        if terminal:
+                            rows = interactive_rows(obj, calls)
+                        elif path.name == "rejections.jsonl":
+                            rows = [
+                                {
+                                    "event": "rejection",
+                                    "error": obj.get("result"),
+                                    "tool": obj.get("name"),
+                                }
+                            ]
+                        else:
+                            rows = [project(obj)]
                     except (ValueError, TypeError, KeyError, AttributeError):
-                        invalid += 1
-                        row = {"event": "malformed"}
-                    if row:
-                        out.write(json.dumps([key, pos, row]) + "\n")
+                        if pos >= cursor:
+                            invalid += 1
+                        rows = [{"event": "malformed"}]
+                    if pos >= cursor:
+                        # One source line can contain several observations.
+                        # Their byte keys fit inside that line, keeping the
+                        # resume cursor at the actual next line boundary.
+                        for i, row in enumerate(rows):
+                            if row:
+                                out.write(json.dumps([key, pos + i, row]) + "\n")
                 out.write(json.dumps([key, offset, None]) + "\n")
     # A single append-only cursor covers all immutable per-generation files.
     routes = root.parent / "routing"

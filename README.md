@@ -4,6 +4,10 @@
 
 [Run evidence](#what-did-the-agent-actually-produce) · [Expert tracing](#from-tool-calls-to-expert-routes) · [Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
 
+## Can we trace a tool call all the way to its test result?
+
+In the [first seven MBPP validation tasks](https://github.com/HarleyCoops/Substrate-Outpost/blob/yolo-native-harness/MBPP.md), INTELLECT-4 wrote Python that passed all 21 assertions on its first submissions. We matched all 20 tool calls and results to expert routing and recorded 87,548 forward positions. This pilot covers the recording path. Measuring self-repair requires failures.
+
 ## What did the agent actually produce?
 
 On December 31, 2026, we asked the native Prime Agent harness to make a Math-To-Manim film on one RTX PRO 6000 Blackwell. **The agent produced no new video.** After 63 minutes and 48 seconds, it reached the generation limit. The artifacts directory was empty. All 19 MP4s in the workspace came from the downloaded repository.
@@ -28,7 +32,7 @@ New Outpost launches enable the CUDA route recorder before the first request. Ev
 | Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
 | Personal Prime Traces workspace | Redacted call timeline and errors, plus the same packet bytes and Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
 
-The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. A fresh traced agent run still needs to verify the complete path on the live service. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
+The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. We also verified packet samples from the live MBPP run on both services. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
 
 ### How this could become an RL environment
 
@@ -170,7 +174,7 @@ The profile permits the configured public repository and reviewed anonymous read
 
 [Prime Traces support](RECORDING.md#prime-traces) links each observation to the private Hugging Face revision. Outpost preserves selected expert IDs in a Verifiers v1 JSONL extension so the same packet can be inspected from either service. Enable it once with `"prime_traces": true` in the controller profile.
 
-[Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests also record router selection scores. The daemon flushes at the end of each generation.
+[Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests can also record router selection scores when the daemon supplies them. The daemon flushes at the end of each generation.
 
 Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
 
