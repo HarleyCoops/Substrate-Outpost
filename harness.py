@@ -13,6 +13,8 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import provider_trace
+from routing import link
 from common import check, digest
 from intellect4 import (
     CONTENT_CLOSE,
@@ -302,6 +304,11 @@ class _OpenAIHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def end_headers(self):
+        if getattr(self, "interaction_id", None):
+            self.send_header("X-Outpost-Interaction", self.interaction_id)
+        super().end_headers()
+
     def _route(self):
         path = self.path.split("?", 1)[0]
         run_id = None
@@ -406,7 +413,9 @@ class OpenAIServer:
         self.max_tokens = max_tokens
         self.api_key = api_key or secrets.token_hex(32)
         self.turn_cache = _TurnCache()
+        self.interactions = provider_trace.Interactions()
         self._recorders = {}
+        self._streams = {}
         self._rec_lock = threading.Lock()
         self._httpd = ThreadingHTTPServer(("127.0.0.1", port), _OpenAIHandler)
         self._httpd.daemon_threads = True
@@ -441,14 +450,16 @@ class OpenAIServer:
     def __exit__(self, *exc):
         self.stop()
 
-    def register_run(self, run_id):
+    def register_run(self, run_id, stream=""):
         bucket = []
         with self._rec_lock:
             self._recorders[run_id] = bucket
+            self._streams[run_id] = stream
         return bucket
 
     def unregister_run(self, run_id):
         with self._rec_lock:
+            self._streams.pop(run_id, None)
             return self._recorders.pop(run_id, [])
 
     def _record_stats(self, run_id, stats):
@@ -483,7 +494,21 @@ class OpenAIServer:
         cap = min(requested, self.context - len(prompt_ids))
         check(cap >= 16, "context exhausted")
 
+        with self._rec_lock:
+            event_stream = self._streams.get(run_id, "")
         output_ids, stats = self.generate(prompt_ids, cap, False)
+        direct = not event_stream and stats.get("route_id")
+        if direct:
+            event_stream = self.interactions.begin(
+                messages, handler.headers.get("X-Outpost-Interaction", "")
+            )
+            handler.interaction_id = event_stream.split("/")[1]
+        for message in reversed(messages):
+            if message.get("role") != "tool":
+                break
+            if message.get("tool_call_id"):
+                link(stats, event_stream, "feedback", [(message["tool_call_id"], None, None)])
+        decision, offset, previous = stats, 0, ""
         self._record_stats(run_id, stats)
         parsed = parse_completion(self.tok, output_ids, tools=tools)
 
@@ -504,20 +529,27 @@ class OpenAIServer:
                 rec_ids, rec_stats = self.generate(
                     recover_prompt, min(2048, recover_room), False
                 )
+                link(stats, event_stream, "retry")
+                decision, offset, previous = rec_stats, 2, stats.get("route_id", "")
                 rec_stats["recovery"] = True
                 self._record_stats(run_id, rec_stats)
                 rec_parsed = parse_completion(
                     self.tok, [USER_OPEN, CONTENT_OPEN, *rec_ids], tools=tools
                 )
+                parsed.malformed_calls = rec_parsed.malformed_calls
                 parsed.content = rec_parsed.content
                 parsed.tool_calls = rec_parsed.tool_calls
                 parsed.finish_reason = rec_parsed.finish_reason
                 parsed.hit_stop = rec_parsed.hit_stop
                 parsed.raw_ids = raw_prefix + [USER_OPEN, CONTENT_OPEN, *rec_ids]
                 total_out += len(rec_ids)
-            if not parsed.tool_calls and not parsed.content.strip():
-                parsed.content = (parsed.reasoning_content or "").strip() or "(no output)"
 
+
+        provider_trace.decision(decision, event_stream, parsed, offset, previous)
+        if direct:
+            self.interactions.finish(event_stream, parsed)
+        if not parsed.tool_calls and not parsed.content.strip():
+            parsed.content = (parsed.reasoning_content or "").strip() or "(no output)"
         self.turn_cache.record(parsed)
         send_completion(
             handler,
@@ -730,7 +762,7 @@ def ask(
             t, generate, context=context, max_tokens=max_tokens
         ).start()
     try:
-        server.register_run(run_id)
+        server.register_run(run_id, f"{folder.name}/turns/{save_to.name}/events.jsonl")
         cmd, env, wd = command(
             folder,
             prompt,
@@ -812,6 +844,11 @@ def raw_complete(t, generate, prompt, *, max_new_tokens=512, reasoning_effort="l
     cap = min(max_new_tokens, context - len(ids))
     out, stats = generate(ids, cap, False)
     parsed = parse_completion(t, out)
+    if stats.get("route_id"):
+        interactions = provider_trace.Interactions()
+        stream = interactions.begin(messages)
+        provider_trace.decision(stats, stream, parsed)
+        interactions.finish(stream, parsed)
     return {
         "answer": parsed.content or parsed.reasoning_content,
         "reasoning": parsed.reasoning_content,

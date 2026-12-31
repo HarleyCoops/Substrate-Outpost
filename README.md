@@ -38,9 +38,11 @@ The live test returned `391`, carried it into the next request and downloaded a 
 
 The host is long-lived, not a permanently running chat process. Each `ask` starts a fresh official CLI process. The model sees recent complete history blocks within an 8,192-token context; earlier messages can remain on disk without fitting the prompt. One request at a time, up to eight approved REPL calls per request. No public socket or ingress URL is needed.
 
-## Automatic recording and recovery
+## Live interpretability and recovery
 
-Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync pseudonymous event metadata to the **live** view on a private Hugging Face dataset. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
+[Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests also record router selection scores. The daemon flushes at the end of each generation.
+
+Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
 
 ## Operator quick start
 

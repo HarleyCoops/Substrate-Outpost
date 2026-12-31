@@ -20,6 +20,10 @@ WORKER_FILES = (
     "workspace.py",
     "station.py",
     "engine.py",
+    "routing.py",
+    "provider_trace.py",
+    "route_dataset.py",
+    "lease_capture.py",
 )
 
 

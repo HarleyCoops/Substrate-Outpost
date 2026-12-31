@@ -23,3 +23,6 @@ artifacts/
 event.key
 *.part
 lease-*/
+routing/
+private-observations/
+*.scores

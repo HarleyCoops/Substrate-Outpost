@@ -161,6 +161,7 @@ def run():
     import harness
     from batches import CONTEXT, SLOTS, Batcher
     from harness import DEFAULT_MAX_TOKENS, MODEL, PROVIDER, OpenAIServer, tokenizer, write_models_config
+    from routing import TracedRPC
     from station import serve
 
     tok_path = Path("tokenizer.json")
@@ -255,11 +256,12 @@ def run():
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
-            rpc(cmd="set_tracing", enabled=False)
+            traced = TracedRPC(rpc, report["engine_sha"])
+            report["expert_routing"] = "top6-43x6-v1"
 
             api_port = int(os.environ.get("OUTPOST_API_PORT", "0"))
             with (
-                Batcher(rpc, slots=SLOTS, context=CONTEXT) as generate,
+                Batcher(traced, slots=SLOTS, context=CONTEXT) as generate,
                 OpenAIServer(
                     tok,
                     generate,

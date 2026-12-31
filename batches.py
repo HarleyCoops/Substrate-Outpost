@@ -99,12 +99,14 @@ def generate_batch(
         prompt, cap, fixed = jobs[0]
         eff_cap = sessions[0]["max_new_tokens"]
         try:
-            out = rpc(cmd="generate", trace_out="", trace_format="bin", **sessions[0])
+            out = rpc(cmd="generate", **sessions[0])
         except Exception:
             slot_tokens[slot_id] = []
             raise
         values = out["generated_tokens"]
         stats = timing(out, prompt, eff_cap, fixed)
+        if "route_id" in out:
+            stats["route_id"] = out["route_id"]
         stats.update(
             batch_size=1,
             seq_id=slot_id,
@@ -119,8 +121,6 @@ def generate_batch(
         out = rpc(
             cmd="generate_concurrent",
             sessions=sessions,
-            trace_out="",
-            trace_format="bin",
         )
     except Exception:
         for slot_id, _ in plan:
@@ -163,6 +163,10 @@ def generate_batch(
             "samples": len(values),
             "positions": row["pos_end"],
         }
+        if "route_id" in row:
+            stats["route_id"] = row["route_id"]
+        if out.get("serialized"):
+            stats["serialized"] = True
         results.append((values, stats))
     return results, plan
 
@@ -221,6 +225,7 @@ class Batcher:
                     context=self.context,
                 )
             except Exception as exc:  # noqa: BLE001 - always unblock every waiting request
+                self.slot_tokens = [[] for _ in range(self.slots)]
                 for future, _ in items:
                     future.set_exception(exc)
             else:

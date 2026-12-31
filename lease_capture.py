@@ -1,5 +1,6 @@
 """Worker-side, read-only session projection. Run via stdin, using only stdlib."""
 
+import base64
 import gzip
 import hashlib
 import json
@@ -112,6 +113,56 @@ def collect(root, out, offsets):
                     if row:
                         out.write(json.dumps([key, pos, row]) + "\n")
                 out.write(json.dumps([key, offset, None]) + "\n")
+    # A single append-only cursor covers all immutable per-generation files.
+    routes = root.parent / "routing"
+    index = routes / "index.jsonl"
+    if not routes.is_symlink() and index.is_file() and not index.is_symlink():
+        offset = offsets.get("@routing", 0)
+        with index.open("rb") as f:
+            if offset > os.fstat(f.fileno()).st_size:
+                raise ValueError("truncated route index")
+            f.seek(offset)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    pending += 1
+                    break
+                obj = json.loads(line)
+                if obj["event"] == "packet":
+                    gid = obj["generation"]
+                    if not re.fullmatch("[0-9a-f]{32}", gid):
+                        raise ValueError("bad route id")
+                    path = routes / (gid + ".bin")
+                    if (
+                        path.is_symlink()
+                        or not path.is_file()
+                        or path.stat().st_size > 65536 * 288
+                    ):
+                        raise ValueError("invalid route file")
+                    obj["payload"] = base64.b64encode(path.read_bytes()).decode()
+                    if obj.get("score_status") == "captured":
+                        path = routes / (gid + ".scores")
+                        if (
+                            path.is_symlink()
+                            or not path.is_file()
+                            or path.stat().st_size > 1024 * 40 * 256 * 4
+                        ):
+                            raise ValueError("invalid score file")
+                        obj["scores"] = base64.b64encode(path.read_bytes()).decode()
+                stream = "@routing"
+                if obj["event"] == "observation":
+                    stream = obj["stream"]
+                    if not re.fullmatch("@api/[0-9a-f]{32}", stream):
+                        raise ValueError("invalid observation stream")
+                    obj = obj["data"]
+                    if obj["event"] not in (
+                        "message",
+                        "tool_proposed",
+                        "tool_returned",
+                    ):
+                        raise ValueError("invalid observation")
+                out.write(json.dumps([stream, offset, obj]) + "\n")
+                offset += len(line)
+            out.write(json.dumps(["@routing", offset, None]) + "\n")
     return {"invalid": invalid, "partial_lines": pending}
 
 

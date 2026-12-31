@@ -6,7 +6,6 @@ import gzip
 import json
 import os
 import secrets
-import sqlite3
 import tempfile
 import time
 from datetime import datetime
@@ -14,42 +13,13 @@ from pathlib import Path
 
 import controller as c
 import lease_hub
+import route_dataset
 from common import check, digest, save
 from lease_recorder import RESERVE
+from route_dataset import database, ingest
 from workspace import label
 
 SOURCE = Path(__file__).with_name("lease_capture.py")
-
-
-def database(root):
-    db = sqlite3.connect(root / "events.sqlite3")
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS offsets(stream TEXT PRIMARY KEY, pos INTEGER);
-    CREATE TABLE IF NOT EXISTS events(
-        stream TEXT, pos INTEGER, seq INTEGER, data TEXT, UNIQUE(stream,pos));
-    """)
-    return db
-
-
-def ingest(db, lines):
-    """Commit a complete poll and the matching byte offsets atomically."""
-    counts = dict(db.execute("SELECT stream,max(seq) FROM events GROUP BY stream"))
-    with db:
-        for line in lines:
-            stream, pos, obj = json.loads(line)
-            check(
-                isinstance(stream, str) and type(pos) is int and pos >= 0, "bad cursor"
-            )
-            if obj is None:
-                db.execute("INSERT OR REPLACE INTO offsets VALUES (?,?)", (stream, pos))
-            else:
-                seq = counts.get(stream, 0) + 1
-                inserted = db.execute(
-                    "INSERT OR IGNORE INTO events VALUES (?,?,?,?)",
-                    (stream, pos, seq, json.dumps(obj)),
-                ).rowcount
-                counts[stream] = seq if inserted else seq - 1
-    return sum(counts.values())
 
 
 def transfer(client, sid, action, dest=None, session=None, offsets=None):
@@ -132,7 +102,9 @@ def upload(db, root, repo):
             "SELECT stream,seq,data FROM events ORDER BY rowid"
         )
     )
-    commit = lease_hub.publish(repo, rows, key)
+    commit = lease_hub.publish(
+        repo, rows, key, packet=lambda gid: route_dataset.payload(db, gid)
+    )
     result = {"repo": repo, "published": n, "revision": commit}
     save(path, result)
     return result
@@ -145,7 +117,19 @@ def capture(client, sid, root, db):
     with gzip.open(dest, "rt") as lines:
         count = ingest(db, lines)
     dest.unlink()
+    generations, positions = db.execute(
+        "SELECT count(*), coalesce(sum(length(data)/288),0) FROM packets"
+    ).fetchone()
+    starts, linked, outcomes = route_dataset.coverage(db)
     return {
+        "tool_calls": starts,
+        "routed_calls": linked,
+        "routed_outcomes": outcomes,
+        "score_positions": db.execute(
+            "SELECT coalesce(sum(length(scores)/40960),0) FROM forwards"
+        ).fetchone()[0],
+        "route_generations": generations,
+        "route_positions": positions,
         "events": count,
         "invalid": report["invalid"],
         "partial_lines": report["partial_lines"],

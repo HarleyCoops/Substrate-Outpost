@@ -77,6 +77,7 @@ class ParsedToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    span: tuple[int, int] | None = None
 
 
 @dataclass
@@ -504,6 +505,7 @@ def _parse_call(
         id="call_" + secrets.token_hex(10),
         name=name,
         arguments=arguments,
+        span=(start, end),
     )
 
 
