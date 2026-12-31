@@ -11,6 +11,7 @@ import controller as c
 import lease_sync
 import mbpp_report
 from common import check, save
+from mbpp import session_name
 from workspace import label
 
 
@@ -24,7 +25,7 @@ def archive(client, sid, root, base):
                 continue
             name = label(task["session"])
             check(
-                name == f"mbpp-{split[0]}-{int(path.parent.name)}",
+                name == session_name(split, path.parent),
                 "unexpected workspace",
             )
             meta = folder / (name + ".json")

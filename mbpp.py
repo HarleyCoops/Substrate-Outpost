@@ -22,7 +22,7 @@ Example and required interface:
 Use your local Python tool to write the complete, general solution to solution.py in the current directory and run the example. Use only the Python standard library. No network, dataset lookup, other sessions or hard-coded test answers. The external grader imports the file. Do not include tests or print statements in it. When written, respond briefly with the file name."""
 
 
-def agent_turn(client, sid, root, task, session, number, message, timeout=600):
+def agent_turn(client, sid, root, task, session, number, message):
     attempt = task / str(number)
     attempt.mkdir(mode=0o700, parents=True, exist_ok=True)
     result = attempt / "agent.json"
@@ -34,7 +34,7 @@ def agent_turn(client, sid, root, task, session, number, message, timeout=600):
         "prompt": message,
         "thinking": "low",
         "subagent_effort": "off",
-        "timeout": timeout,
+        "timeout": None,
     }
     ticket = attempt / "ticket.json"
     if (attempt / "started.json").exists():
@@ -47,7 +47,7 @@ def agent_turn(client, sid, root, task, session, number, message, timeout=600):
     else:
         started = time.time()
         save(attempt / "started.json", {"started": started, "job": job})
-    response = c.exchange(client, sid, root, job, wait_s=timeout + 180, ticket=ticket)
+    response = c.exchange(client, sid, root, job, wait_s=None, ticket=ticket)
     record = {
         "started": started,
         "elapsed": time.time() - started,
@@ -179,6 +179,7 @@ def evaluate(client, sid, root, session, problem, task, number, record):
         "tool_errors": resp["errors"],
         "harness_completed": resp["verified"],
         "lease": root.name,
+        "session": session,
     }
     save(folder / "grade.json", result)
     return result
@@ -219,6 +220,57 @@ def repair(problem, result):
     )
 
 
+def session_name(split, task):
+    name = f"mbpp-{split[0]}-{int(task.name)}"
+    restarts = len(list((task / "interrupted").glob("run-*")))
+    return f"{name}-retry{restarts}" if restarts else name
+
+
+def retry_timeouts(base, root, *, released=False):
+    """Archive confirmed timeouts or unfinished work from a released lease."""
+    from workspace import label
+
+    for split in ("validation", "test"):
+        for ticket_path in sorted((base / split).glob("*/*/ticket.json")):
+            attempt = ticket_path.parent
+            if attempt.name not in ("1", "2", "3"):
+                continue
+            task = attempt.parent
+            marker = task / "incomplete.json"
+            if (task / "result.json").exists() or (attempt / "grade.json").exists():
+                continue
+            ticket = json.loads(ticket_path.read_bytes())
+            if ticket["job"]["session"] != session_name(split, task):
+                continue
+            ident = label(ticket["id"])
+            if released:
+                previous = root.parent / label(ticket["root"])
+                if previous == root or not (previous / "released").is_file():
+                    continue
+                check(
+                    (previous / "released").read_text().strip()
+                    in {"TERMINATED", "ERROR", "TIMEOUT", "PREEMPTED"},
+                    "unconfirmed lease release",
+                )
+            else:
+                if ticket["root"] != root.name or not marker.exists():
+                    continue
+                path = root / "requests" / ident / "result.json"
+                if not path.exists():
+                    continue
+                result = json.loads(path.read_bytes())
+                if result.get("ok") is not False or not result.get(
+                    "error", ""
+                ).startswith("TimeoutExpired:"):
+                    continue
+            saved = task / "interrupted" / ("run-" + ident)
+            saved.parent.mkdir(mode=0o700, exist_ok=True)
+            attempt.rename(saved)
+            if marker.exists():
+                marker.rename(saved / "incomplete.json")
+            print("Retry in fresh session", session_name(split, task), flush=True)
+
+
 def task_run(base, root, sid, client, split, problem):
     from datetime import datetime
 
@@ -226,8 +278,8 @@ def task_run(base, root, sid, client, split, problem):
         json.loads((root / "lease.json").read_text())["stop_utc"]
     ).timestamp()
     tid = problem["task_id"]
-    session = f"mbpp-{split[0]}-{tid}"
     task = base / split / str(tid)
+    session = session_name(split, task)
     task.mkdir(mode=0o700, parents=True, exist_ok=True)
     attempts = []
     for n in range(1, 4):
@@ -243,7 +295,10 @@ def task_run(base, root, sid, client, split, problem):
                 print("Paused at", split, tid, n)
                 return False
             message = prompt(problem) if not attempts else repair(problem, attempts[-1])
-            if attempts and attempts[-1]["lease"] != root.name:
+            if attempts and (
+                attempts[-1]["lease"] != root.name
+                or attempts[-1].get("session", session) != session
+            ):
                 previous = task / str(n - 1) / "solution.py"
                 message = (
                     prompt(problem)
@@ -328,6 +383,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path)
     parser.add_argument("--prepare", action="store_true")
+    parser.add_argument(
+        "--retry-timeouts",
+        action="store_true",
+        help="archive and relaunch confirmed timed-out submissions in fresh workspaces",
+    )
+    parser.add_argument(
+        "--resume-released",
+        action="store_true",
+        help="restart ungraded submissions only from a confirmed released lease",
+    )
     args = parser.parse_args()
     args.base.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (args.base / "runner.lock").open("a") as lock:
@@ -343,6 +408,10 @@ def main():
             == "top6-43x6-v1",
             "need traced worker",
         )
+        if args.resume_released:
+            retry_timeouts(args.base, root, released=True)
+        if args.retry_timeouts:
+            retry_timeouts(args.base, root)
         run(args.base, root, sid, client)
 
 

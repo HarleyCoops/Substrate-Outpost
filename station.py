@@ -86,6 +86,8 @@ def handle(session, job, transfer, tok, generate, *, server=None, context=49152)
             "files": sum(p.is_file() for p in target.rglob("*")),
         }
     if action == "ask":
+        # MBPP follows the lease deadline, even when the GPU queue is slow.
+        timeout = job.get("timeout", 1200)
         return ask(
             tok,
             generate,
@@ -94,7 +96,7 @@ def handle(session, job, transfer, tok, generate, *, server=None, context=49152)
             server=server,
             thinking=job.get("thinking"),
             subagent_effort=job.get("subagent_effort"),
-            timeout=int(job.get("timeout", 1200)),
+            timeout=None if timeout is None else int(timeout),
             context=context,
         )
     if action == "raw":

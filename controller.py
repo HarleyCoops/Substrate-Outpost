@@ -315,8 +315,10 @@ def exchange(client, sid, root, job, source=None, wait_s=1380, ticket=None):
         sid,
         f"cd {REMOTE} && if test -f {prefix}.in; then mv {prefix}.in {prefix}.request; fi",
     )
-    end = time.monotonic() + wait_s
-    while time.monotonic() < end:
+    end = None if wait_s is None else time.monotonic() + wait_s
+    while end is None or time.monotonic() < end:
+        if end is None and any((root / flag).exists() for flag in ("stop", "released")):
+            raise InterruptedError("lease stopping with an outstanding agent turn")
         result = command(
             client, sid, f"if test -f {prefix}.result; then printf done;fi"
         )

@@ -34,7 +34,15 @@ python mbpp.py "$bench"
 python mbpp_watch.py "$bench" --stop-after-sweep
 ```
 
-The optional stop flag tells the controller to close this dedicated lease after a complete sweep and acknowledged publication. Omit it to keep the worker until the configured limit. Touch `$bench/pause` to pause at an attempt boundary. Remove it before resuming. The runner reserves 15 minutes before the deadline, skips graded tasks and reuses completed attempts. An interrupted request with a ticket follows the same request ID on its original lease. Review any `incomplete.json` before claiming full coverage. A partial turn on a lost lease may need separate review. Never reuse a completed MBPP session for another task.
+### Long runs and interrupted submissions
+
+MBPP requests pass a null timeout to the native worker. The controller waits for the same request ticket through long generations. Use an updated native worker and controller together. The GPU lease deadline, generation token budget and the isolated grader's five-second limit per assertion still apply. The controller keeps a 15-minute reserve for shutdown and avoids starting new attempts in that period.
+
+If an older run ended with an agent timeout, first let the runner stop between attempts. Check for outstanding GPU work, since the agent subprocess can exit while inference continues. A confirmed timeout on the current lease can be retried with `python mbpp.py "$bench" --retry-timeouts`. This preserves the timed-out attempt under the task's `interrupted/` directory and opens a fresh conversation. Count these as infrastructure retries separately from agent repairs. Scoring covers completed, graded submissions. Disclose the interruptions when reporting results.
+
+For a subsequent authorized rental, retain the private benchmark directory and controller state. Once the previous lease has a release receipt and the new traced worker is ready, start `python mbpp.py "$bench" --resume-released` and its publisher. This command never rents a GPU. It archives ungraded submissions from confirmed released leases, keeps completed grades and starts unfinished submissions on the new worker. A repair on a new lease receives the prior candidate and development feedback. A new conversation cannot reproduce the old kernel state.
+
+The optional stop flag tells the controller to close this dedicated lease after a complete sweep and acknowledged publication. Omit it to keep the worker until the configured limit. Touch `$bench/pause` to pause at an attempt boundary. Remove it before resuming. The runner skips graded tasks and reuses completed attempts. An interrupted request with a ticket follows the same request ID on its original lease. Review any `incomplete.json` before claiming full coverage. A partial turn on a lost lease may need separate review. Never reuse a completed MBPP session for another task.
 
 ```bash
 python mbpp_report.py "$bench"

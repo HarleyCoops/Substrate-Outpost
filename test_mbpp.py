@@ -97,6 +97,77 @@ class Benchmark(unittest.TestCase):
             json.loads((self.base / "test/1/result.json").read_bytes())["repairs"], 2
         )
 
+    def test_no_per_turn_timeout_on_worker_or_controller(self):
+        import station
+
+        task = self.base / "validation" / "1"
+        with patch.object(c, "exchange", return_value={}) as submit:
+            mbpp.agent_turn(Mock(), "sid", self.root, task, "mbpp-v-1", 1, "test")
+        job = submit.call_args.args[3]
+        self.assertIsNone(job["timeout"])
+        self.assertIsNone(submit.call_args.kwargs["wait_s"])
+        with patch.object(station, "ask") as ask:
+            station.handle(task, job, None, None, None)
+            self.assertIsNone(ask.call_args.kwargs["timeout"])
+            del job["timeout"]
+            station.handle(task, job, None, None, None)
+            self.assertEqual(ask.call_args.kwargs["timeout"], 1200)
+
+    def test_relaunch_preserves_evidence(self):
+        for number in (1, 2, 3):
+            task = self.base / "validation" / str(number)
+            (task / "1").mkdir(parents=True)
+            save(task / "incomplete.json", {"error": "ValueError"})
+            folder = self.root / "requests" / str(number)
+            folder.mkdir(parents=True)
+            save(
+                task / "1" / "ticket.json",
+                {
+                    "id": str(number),
+                    "root": self.root.name,
+                    "job": {"session": f"mbpp-v-{number}"},
+                },
+            )
+            save(
+                folder / "result.json",
+                {
+                    "ok": False,
+                    "error": "TimeoutExpired: agent"
+                    if number != 2
+                    else "runtime failure",
+                },
+            )
+            if number == 3:
+                save(task / "1" / "grade.json", {"passed": True})
+        mbpp.retry_timeouts(self.base, self.root)
+        mbpp.retry_timeouts(self.base, self.root)
+        task = self.base / "validation" / "1"
+        self.assertEqual(mbpp.session_name("validation", task), "mbpp-v-1-retry1")
+        self.assertTrue((task / "interrupted/run-1/ticket.json").exists())
+        self.assertFalse((task / "1").exists())
+        for number in (2, 3):
+            self.assertTrue(
+                (self.base / "validation" / str(number) / "1" / "ticket.json").exists()
+            )
+
+    def test_released_lease_resume_requires_release_receipt(self):
+        task = self.base / "validation" / "12"
+        attempt = task / "1"
+        attempt.mkdir(parents=True)
+        old = self.root.parent / "lease-previous"
+        old.mkdir()
+        save(
+            attempt / "ticket.json",
+            {"root": old.name, "id": "a123", "job": {"session": "mbpp-v-12"}},
+        )
+        mbpp.retry_timeouts(self.base, self.root, released=True)
+        self.assertTrue(attempt.exists())
+        (old / "released").write_text("TERMINATED\n")
+        mbpp.retry_timeouts(self.base, self.root, released=True)
+        self.assertFalse(attempt.exists())
+        self.assertEqual(mbpp.session_name("validation", task), "mbpp-v-12-retry1")
+        self.assertTrue((task / "interrupted/run-a123/ticket.json").exists())
+
     def test_ticket_retries_follow_same_request(self):
         client = Mock()
         ticket = self.base / "ticket.json"
