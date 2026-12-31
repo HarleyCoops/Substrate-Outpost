@@ -41,7 +41,8 @@ PROFILE = Path(
 RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; ./pa/python/bin/python3.12 -SBu engine.py'
 
 
-def request(profile):
+def request(profile, hours=5):
+    check(type(hours) is int and 5 <= hours <= 24, "expected 5 to 24 hours")
     return CreateSandboxRequest(
         name=profile.get("name") or NAME,
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
@@ -51,7 +52,7 @@ def request(profile):
         gpu_type="RTX_PRO_6000",
         gpu_count=1,
         spot=profile.get("spot", True),
-        timeout_minutes=300,
+        timeout_minutes=hours * 60,
         # Prime represents unrestricted egress as an empty denylist.
         network_denylist=[],
         volumes=[
@@ -167,7 +168,15 @@ def cli(argv=None, *, live=False):
         start = subs.add_parser(
             "start", help="preflight only without explicit paid option"
         )
-        start.add_argument(
+        paid = start.add_mutually_exclusive_group()
+        paid.add_argument(
+            "--rent-hours",
+            type=int,
+            choices=range(5, 25),
+            metavar="HOURS",
+            help="BILLABLE one spot GPU for 5 to 24 total hours",
+        )
+        paid.add_argument(
             "--rent-five-hours",
             action="store_true",
             help="BILLABLE one spot GPU, maximum 300 minutes",
@@ -205,12 +214,12 @@ def command(client, sid, cmd, timeout=90):
     return response.stdout.strip()
 
 
-def setup(client, sid, out):
+def setup(client, sid, out, minutes=300):
     state = client.get(sid)
     check(
         state.gpu_count == 1
         and state.gpu_type in (GPU, "RTX_PRO_6000")
-        and state.timeout_minutes == 300,
+        and state.timeout_minutes == minutes,
         "wrong allocation",
     )
     print("GPU allocation", state.gpu_type, state.status, flush=True)
@@ -243,14 +252,14 @@ def check_lease(client, sid, expected_name=None):
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
         and state.gpu_type in ("RTX_PRO_6000", GPU)
-        and state.timeout_minutes == 300,
-        "expected a running 300-minute Outpost with one RTX PRO 6000",
+        and state.timeout_minutes in range(300, 1441, 60),
+        "expected a running 5–24 hour Outpost with one RTX PRO 6000",
     )
     return state
 
 
-def deadline(start):
-    return start + 300 * 60
+def deadline(start, minutes=300):
+    return start + minutes * 60
 
 
 def upload(client, sid, file, remote):
@@ -270,17 +279,42 @@ def upload(client, sid, file, remote):
     )
 
 
-def exchange(client, sid, root, job, source=None, wait_s=1380):
-    ident = secrets.token_hex(12)
+def exchange(client, sid, root, job, source=None, wait_s=1380, ticket=None):
+    # On a controller retry, follow the same queue entry instead of issuing
+    # another model turn. A ticket is scoped to its original lease and prompt.
+    check(ticket is None or job["action"] == "ask", "tickets are only for agent turns")
+    resume = ticket is not None and ticket.is_file()
+    if resume:
+        prior = json.loads(ticket.read_bytes())
+        check(
+            prior["root"] == root.name and prior["job"] == job,
+            "request ticket mismatch",
+        )
+        ident = label(prior["id"])
+    else:
+        ident = secrets.token_hex(12)
     folder = root / "requests" / ident
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=resume)
     prefix = REMOTE + "/queue/" + ident
     if source:
         job["sha"] = digest(source)
         upload(client, sid, source, prefix + ".tgz")
-    save(folder / "request.json", job)
-    client.upload_file(sid, prefix + ".in", str(folder / "request.json"), timeout=40)
-    command(client, sid, f"cd {REMOTE} && mv {prefix}.in {prefix}.request")
+    if not resume:
+        save(folder / "request.json", job)
+        client.upload_file(
+            sid, prefix + ".in", str(folder / "request.json"), timeout=40
+        )
+        if ticket is not None:
+            save(ticket, {"id": ident, "job": job, "root": root.name})
+    if resume and (folder / "result.json").is_file():
+        response = json.loads((folder / "result.json").read_bytes())
+        check(response["ok"], response.get("error", "remote request failed"))
+        return response
+    command(
+        client,
+        sid,
+        f"cd {REMOTE} && if test -f {prefix}.in; then mv {prefix}.in {prefix}.request; fi",
+    )
     end = time.monotonic() + wait_s
     while time.monotonic() < end:
         result = command(
@@ -291,10 +325,10 @@ def exchange(client, sid, root, job, source=None, wait_s=1380):
         time.sleep(1.5)
     else:
         raise TimeoutError("request may still be running: " + ident)
-    client.download_file(
-        sid, prefix + ".result", str(folder / "result.json"), timeout=40
-    )
-    response = json.loads((folder / "result.json").read_bytes())
+    local = folder / "result.part"
+    client.download_file(sid, prefix + ".result", str(local), timeout=40)
+    response = json.loads(local.read_bytes())
+    local.replace(folder / "result.json")
     check(response["ok"], response.get("error", "remote request failed"))
     if "download_sha" in response:
         tmp = folder / "download.tmp"
@@ -314,7 +348,7 @@ def exchange(client, sid, root, job, source=None, wait_s=1380):
     return response
 
 
-def supervise(client, settings, paid):
+def supervise(client, settings, paid, hours=5):
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / "supervisor.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -325,7 +359,7 @@ def supervise(client, settings, paid):
                 "an Outpost may already exist; check it before a new rental",
             )
         recorder_cmd = lease_recorder.settings(settings)
-        req = request(settings)
+        req = request(settings, hours)
         for mount in req.volumes:
             v = client.volumes.get(mount.name)
             check(
@@ -352,13 +386,14 @@ def supervise(client, settings, paid):
             print("Preflight only. No rental.")
             return
         check(available, "no spot capacity; no retry")
-        finish = deadline(time.time())
+        finish = deadline(time.time(), req.timeout_minutes)
         cutoff = datetime.fromtimestamp(finish, UTC).isoformat()
         save(out / "lease.json", {"stop_utc": cutoff, "archive_sha": digest(archive)})
         print("Hard stop (UTC):", cutoff, flush=True)
-        with lease(client, out, req) as sid, lease_recorder.Recorder(
-            recorder_cmd, out, req.name, finish
-        ) as recorder:
+        with (
+            lease(client, out, req) as sid,
+            lease_recorder.Recorder(recorder_cmd, out, req.name, finish) as recorder,
+        ):
             marker = STATE / "starting"
             marker.write_text(out.name + "\n")
             marker.replace(STATE / "current")
@@ -367,7 +402,7 @@ def supervise(client, settings, paid):
                 sid, max_attempts=100, image_build_timeout_seconds=480
             )
             check_lease(client, sid, expected_name=req.name)
-            setup(client, sid, out)
+            setup(client, sid, out, req.timeout_minutes)
             env_parts = []
             for key, var in (
                 ("context", "OUTPOST_CONTEXT"),
@@ -389,48 +424,50 @@ def supervise(client, settings, paid):
             )
             job = client.start_background_job(sid, start)
             print("Worker:", job.job_id, flush=True)
+            monitor(client, sid, out, recorder, finish)
+
+
+def monitor(client, sid, out, recorder, finish):
+    failures = 0
+    last = None
+    drain = finish - lease_recorder.RESERVE
+    while time.time() < drain and not (out / "stop").exists():
+        recorder.start()
+        try:
+            state = command(
+                client,
+                sid,
+                f"cd {REMOTE} && if test -f exitcode; then printf exited; elif test -f status.json; then cat status.json; else printf booting; fi",
+                timeout=20,
+            )
             failures = 0
-            last = None
-            drain = finish - lease_recorder.RESERVE
-            while time.time() < drain and not (out / "stop").exists():
-                recorder.start()
-                try:
-                    state = command(
-                        client,
-                        sid,
-                        f"cd {REMOTE} && if test -f exitcode; then printf exited; elif test -f status.json; then cat status.json; else printf booting; fi",
-                        timeout=20,
-                    )
-                    failures = 0
-                except Exception as exc:
-                    failures += 1
-                    print("Gateway check:", type(exc).__name__, flush=True)
-                    if failures >= 6:
-                        raise
-                    time.sleep(8)
-                    continue
-                if state == "exited":
-                    client.download_file(
-                        sid, REMOTE + "/host.log", str(out / "host.log"), timeout=20
-                    )
-                    with contextlib.suppress(Exception):
-                        client.download_file(
-                            sid, REMOTE + "/engine.log", str(out / "engine.log"), timeout=20
-                        )
-                    raise RuntimeError(
-                        "worker exited unexpectedly; inspect private host.log"
-                    )
-                if state.startswith("{"):
-                    data = json.loads(state)
-                    save(out / "status.json", data)
-                    state = data["state"]
-                if state != last:
-                    print("Worker:", state, flush=True)
-                    last = state
-                for _ in range(15 if state == "ready" else 4):
-                    if (out / "stop").exists() or time.time() >= drain:
-                        break
-                    time.sleep(min(1, max(0, drain - time.time())))
+        except Exception as exc:
+            failures += 1
+            print("Gateway check:", type(exc).__name__, flush=True)
+            if failures >= 6:
+                raise
+            time.sleep(8)
+            continue
+        if state == "exited":
+            client.download_file(
+                sid, REMOTE + "/host.log", str(out / "host.log"), timeout=20
+            )
+            with contextlib.suppress(Exception):
+                client.download_file(
+                    sid, REMOTE + "/engine.log", str(out / "engine.log"), timeout=20
+                )
+            raise RuntimeError("worker exited unexpectedly; inspect private host.log")
+        if state.startswith("{"):
+            data = json.loads(state)
+            save(out / "status.json", data)
+            state = data["state"]
+        if state != last:
+            print("Worker:", state, flush=True)
+            last = state
+        for _ in range(15 if state == "ready" else 4):
+            if (out / "stop").exists() or time.time() >= drain:
+                break
+            time.sleep(min(1, max(0, drain - time.time())))
 
 
 def main():
@@ -441,7 +478,12 @@ def main():
     if args.cmd == "start":
         settings = json.loads(PROFILE.read_bytes())
         lease_recorder.handle_shutdown()
-        supervise(client, settings, args.rent_five_hours)
+        supervise(
+            client,
+            settings,
+            args.rent_five_hours or bool(args.rent_hours),
+            args.rent_hours or 5,
+        )
         return
     if not (STATE / "current").exists() and args.cmd == "status":
         print("No recorded Outpost.")

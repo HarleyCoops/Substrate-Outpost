@@ -31,12 +31,26 @@ The watcher prints event types, identifiers and a sample of the final layer. It 
 
 The native harness also observes direct OpenAI requests, streaming responses and raw inference. An external tool call is marked **proposed**. A result supplied in a later message is marked **returned**. Outpost cannot attest to execution outside its harness. Direct clients can return the `X-Outpost-Interaction` response header on the next request to group a conversation. The service also matches recent tool IDs automatically. Without a shared ID, separate stateless requests stay separate.
 
+### Direct terminal sessions on older workers
+
+For SSH sessions saved by Prime Agent in `state/interactive/sessions/*.jsonl`, the controller also reads completed message lines when the worker has neither a routing spool nor an `interactive/turns` feed. This fallback can attach during a lease. To delay terminal event publication until each request finishes, create an empty `state/interactive/.publish-on-stop` file on the worker before attaching. Incomplete requests still enter private backups. Each transcript is a separate stream. Private recovery archives retain session files, which may include sensitive content.
+
+With the controller's Prime Python environment, `OUTPOST_STATE` and `OUTPOST_NAME` set for the lease, open another terminal. These commands display private content. The live viewer follows the newest direct session at startup and reads its saved messages every ten seconds. Ctrl+C exits the viewer independently of the agent. The offline viewer uses the latest local archive for the selected lease.
+
+```bash
+python inspect_chat.py --watch
+python inspect_chat.py --full | less
+python inspect_chat.py --saved --full | less
+```
+
+The reader pairs tool declarations with saved results by ID. It emits a start and end together when a matching result arrives. A start records the declaration, with no execution time inferred. Status follows the harness's `isError` flag. A completed command can still produce an unusable result. Turn boundaries are derived from the last matching result or a terminal assistant message. These records cannot supply missing expert routes. Workers with a routing spool use provider observations for direct requests to avoid double counting.
+
 ### What the packets contain
 
 * Each generation has its own ID, batch and slot, model and engine hashes, absolute position interval and cached prefix parent. The native harness records only newly forwarded positions. Follow the parent chain for the original prefix. A group exceeding the 65,536-position buffer runs serially. This can change timing and numerical results.
 * Each 288-byte little-endian record has layout `<iiiiQ258s6x`. The fields are slot, absolute position, microbatch length, offset, monotonic nanoseconds, 43 groups of six expert IDs and zero padding. The Pi CSV export writes layer, batch length, offset and six IDs. Dropped, duplicate or incomplete routes fail validation.
 * The private `forwards` table stores the exact uncached input tokens followed by the sampled tokens as little-endian unsigned 32-bit integers. The final sample is outside the forward pass. Position `p` predicts token `p+1` during generation. Each call spans the half-open interval `[predictor_start, predictor_stop)`. The first generated token is predicted by the last prompt position.
-* Layers 0 through 2 use hash routing. For learned layers 3 through 42, `scores_out` saves 256 float32 selection scores per layer when the **maximum** number of positions across the daemon request fits 1,024 and at least 4 GiB of storage is free. Each scored position uses an additional 40,960 bytes. The database records `captured`, `capacity` or `disk`. Long requests retain all selected IDs. The call inspector compares the weakest selected score with the strongest unselected one when available. Selection scores are distinct from the final mixture coefficients and expert output vectors.
+* Layers 0 through 2 use hash routing. For learned layers 3 through 42, `scores_out` saves 256 float32 selection scores per layer when the **maximum** number of positions across the daemon request fits 1,024 and at least 4 GiB of storage is free. Each scored position uses an additional 40,960 bytes. The database records `captured`, `capacity`, `disk` or `unavailable`. The historical daemon may only export scores on replay. When it omits the optional score file during generation, Outpost preserves the verified expert selections and marks scores unavailable. A malformed score file still fails validation. Long requests retain all selected IDs. The call inspector compares the weakest selected score with the strongest unselected one when available. Selection scores are distinct from the final mixture coefficients and expert output vectors.
 * Check `route_generations`, `route_positions`, `score_positions`, `tool_calls`, `routed_calls` and `routed_outcomes` in the collector report. A missing result stays missing. An older worker with tracing disabled cannot supply historical routes.
 
 The local token record can recover private prompts, tool content and intermediate model text. Protect the engine directory and controller database as sensitive plaintext. The private Hub receives validated binary route packets and a pseudonymized **routing** index alongside **live** events. Join by generation, call ID and the live stream and sequence. Token IDs, router score tensors, raw arguments and text stay local. Training approval is separate.

@@ -62,5 +62,13 @@ class Lease(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.check_lease(client, "sample")
 
+    def test_explicit_rental_duration(self):
+        args = c.cli(["start", "--rent-hours", "24"])
+        req = c.request({"weights": "w", "engine": "e"}, args.rent_hours)
+        self.assertEqual(req.timeout_minutes, 1440)
+        self.assertEqual(c.deadline(100, req.timeout_minutes), 86500)
+        with self.assertRaises(ValueError):
+            c.request({"weights": "w", "engine": "e"}, 25)
+
     def test_deadline(self):
         self.assertEqual(c.deadline(100), 18100)

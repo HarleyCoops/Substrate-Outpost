@@ -62,6 +62,22 @@ def checkpoint(client, sid, root, quick=False):
     for name in transfer(client, sid, "list"):
         label(name)
         try:
+            # MBPP sessions are immutable after their final grade. The
+            # benchmark watcher already saved the full workspace, including
+            # the transcript, before sealing this unique task name.
+            archive = root / "completed" / (name + ".tgz")
+            marker = archive.with_suffix(".json")
+            if name.startswith("mbpp-") and marker.is_file() and archive.is_file():
+                import shutil
+
+                meta = json.loads(marker.read_bytes())
+                if not meta.get("skipped") and digest(archive) == meta["sha256"]:
+                    dest = folder / archive.name
+                    if not dest.exists() or digest(dest) != meta["sha256"]:
+                        shutil.copyfile(archive, dest.with_suffix(".part"))
+                        dest.with_suffix(".part").replace(dest)
+                    results[name] = meta
+                    continue
             result = transfer(
                 client,
                 sid,
@@ -153,7 +169,9 @@ def cycle(client, sid, root, db, repo, final=False, prime=False):
 
     def sync():
         attempt("capture", lambda: capture(client, sid, root, db))
-        attempt("publish", lambda: upload(db, root, repo))
+        with (root / "hub.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            attempt("publish", lambda: upload(db, root, repo))
         if prime:
             attempt("prime", lambda: prime_observations.mirror(root, db, repo))
 

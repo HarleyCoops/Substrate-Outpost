@@ -47,6 +47,144 @@ class Capture(unittest.TestCase):
             )
         ]
 
+    def test_terminal_viewer_only_prints_new_visible_content(self):
+        import inspect_chat
+
+        args = SimpleNamespace(full=True, last=0)
+        msg = {
+            "role": "assistant",
+            "timestamp": 1700000000000,
+            "content": [
+                {"type": "thinking", "text": "hidden"},
+                {"type": "text", "text": "answer\x1b[31m"},
+                {"type": "toolCall", "name": "read", "arguments": {"path": "report"}},
+            ],
+        }
+        data = (json.dumps({"type": "message", "message": msg}) + "\n").encode()
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            shown = inspect_chat.show(data + data[:-1], args, 0)
+            self.assertEqual(shown, 1)
+            self.assertEqual(inspect_chat.show(data, args, shown), 1)
+        text = buf.getvalue()
+        self.assertEqual(text.count("answer"), 1)
+        self.assertIn("report", text)
+        self.assertNotIn("hidden", text)
+        self.assertNotIn("\x1b", text)
+
+    def test_terminal_capture_resume_and_privacy(self):
+        path = self.state / "interactive/sessions/chat.jsonl"
+        path.parent.mkdir(parents=True)
+
+        def entry(role, **fields):
+            return (
+                json.dumps({"type": "message", "message": {"role": role, **fields}})
+                + "\n"
+            )
+
+        calls = [
+            {
+                "type": "toolCall",
+                "name": "bash",
+                "id": i,
+                "arguments": {"cmd": "private"},
+            }
+            for i in ("a", "b")
+        ]
+        path.write_text(
+            entry("user", content="private prompt")
+            + entry(
+                "assistant",
+                stopReason="toolUse",
+                content=[{"type": "thinking", "text": "hidden"}, *calls],
+            )
+        )
+        self.poll()
+        self.assertEqual(
+            [o["event"] for _, _, o in self.rows()], ["message", "message"]
+        )
+        with path.open("a") as f:
+            for i in ("b", "a"):
+                f.write(
+                    entry(
+                        "toolResult",
+                        toolName="bash",
+                        toolCallId=i,
+                        isError=i == "a",
+                        content="private result",
+                    )
+                )
+            f.write(
+                entry("assistant", stopReason="stop", content="private reply").rstrip()
+            )
+        self.assertEqual(self.poll()["partial_lines"], 1)
+        with path.open("a") as f:
+            f.write("\n")
+        self.poll()
+        self.poll()
+        self.poll(replay=True)
+        rows = self.rows()
+        self.assertEqual(
+            [o["event"] for _, _, o in rows],
+            [
+                "message",
+                "message",
+                "tool_execution_start",
+                "tool_execution_end",
+                "tool_execution_start",
+                "tool_execution_end",
+                "turn_end",
+                "message",
+                "turn_end",
+            ],
+        )
+        self.assertEqual(rows[2][2]["call"], "b")
+        self.assertEqual(rows[3][2]["output"], "private result")
+        self.assertNotIn("hidden", json.dumps(rows))
+        exported = list(hub.metadata(rows, b"k" * 32))
+        self.assertEqual(exported[5]["status"], "failed")
+        self.assertNotIn("private", json.dumps(exported))
+        self.assertFalse(any(e["training_approved"] for e in exported))
+
+    def test_defer_until_terminal_stop(self):
+        folder = self.state / "interactive" / "sessions"
+        folder.mkdir(parents=True)
+        (folder.parent / ".publish-on-stop").touch()
+        path = folder / "chat.jsonl"
+        user = '{"type":"message","message":{"role":"user","content":"query"}}\n'
+        final = (
+            '{"type":"message","message":{"role":"assistant","stopReason":"stop"}}\n'
+        )
+        path.write_text(user)
+        self.poll()
+        self.assertEqual(self.rows(), [])
+        path.write_text(user + final + user)
+        self.poll()
+        self.poll()
+        self.assertEqual(len(self.rows()), 3)
+        path.write_text(user + final + user + final)
+        self.poll()
+        self.assertEqual(len(self.rows()), 6)
+
+    def test_terminal_avoids_duplicate_feeds_and_links(self):
+        session = self.state / "interactive"
+        saved = session / "sessions"
+        saved.mkdir(parents=True)
+        path = saved / "chat.jsonl"
+        path.write_text(
+            '{"type":"message","message":{"role":"user","content":"secret"}}\n'
+        )
+        (self.root / "routing").mkdir()
+        self.poll()
+        (self.root / "routing").rmdir()
+        (session / "turns").mkdir()
+        self.poll()
+        (session / "turns").rmdir()
+        path.rename(self.root / "other")
+        path.symlink_to(self.root / "other")
+        self.poll()
+        self.assertEqual(self.rows(), [])
+
     def test_long_request_and_retry_before_agent_end(self):
         events = [
             {"type": "agent_start"},

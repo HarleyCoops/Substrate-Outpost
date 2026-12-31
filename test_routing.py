@@ -93,6 +93,22 @@ class Routing(unittest.TestCase):
             )
         ]
 
+    def test_generation_without_optional_score_file_keeps_real_routes(self):
+        def historical(cmd, **kwargs):
+            kwargs.pop("scores_out", None)
+            return rpc(cmd, **kwargs)
+
+        with batches.Batcher(
+            routing.TracedRPC(historical, common.ENGINE_SHA), window=0
+        ) as generate:
+            _, stats = generate([1, 2, 3], 3, False)
+        rows = self.poll()
+        packet = next(o for _, _, o in rows if o["event"] == "packet")
+        self.assertEqual(packet["score_status"], "unavailable")
+        self.assertEqual(
+            len(route_dataset.payload(self.db, stats["route_id"])), 5 * 288
+        )
+
     def test_packet_to_call_to_outcome_and_feedback(self):
         with batches.Batcher(self.rpc, window=0) as generate:
             ids, stats = generate([1, 2, 3], 3, False)
