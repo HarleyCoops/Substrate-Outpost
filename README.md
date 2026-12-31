@@ -134,6 +134,8 @@ The profile permits the configured public repository and reviewed anonymous read
 
 ## Live interpretability and recovery
 
+[Prime Traces support](RECORDING.md#prime-traces) links each observation to the private Hugging Face revision. Outpost preserves selected expert IDs in a Verifiers v1 JSONL extension so the same packet can be inspected from either service. Enable it once with `"prime_traces": true` in the controller profile.
+
 [Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests also record router selection scores. The daemon flushes at the end of each generation.
 
 Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)

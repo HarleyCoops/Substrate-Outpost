@@ -24,25 +24,39 @@ def settings(profile):
         "trace_interval must be 30..600 seconds",
     )
     check(isinstance(repo, str), "expected trace_repo string")
+    mirror = profile.get("prime_traces", False)
+    check(
+        type(mirror) is bool and (not mirror or repo),
+        "prime_traces requires trace_repo",
+    )
     if repo:
+        libraries = "import huggingface_hub, prime_sandboxes"
+        if mirror:
+            libraries += ", prime_traces, verifiers.v1.trace"
         interpreter = os.environ.get("OUTPOST_TRACE_PYTHON")
         venv = HERE / ".venv/bin/python"
         if interpreter or (
             venv.is_file()
             and subprocess.run(
-                [str(venv), "-c", "import huggingface_hub, prime_sandboxes"],
+                [str(venv), "-c", libraries],
                 stderr=subprocess.DEVNULL,
                 check=False,
-                timeout=15,
+                timeout=45,
             ).returncode
             == 0
         ):
             cmd = [interpreter or str(venv)]
         else:
             # Use a persistent interpreter so the collector can restart offline.
-            requirements = HERE / "requirements-recorder.txt"
+            requirements = HERE / (
+                "requirements-prime-traces.txt"
+                if mirror
+                else "requirements-recorder.txt"
+            )
             key = hashlib.sha256(
-                requirements.read_bytes() + (HERE / "requirements.txt").read_bytes()
+                requirements.read_bytes()
+                + (HERE / "requirements-recorder.txt").read_bytes()
+                + (HERE / "requirements.txt").read_bytes()
             ).hexdigest()[:16]
             env = Path.home() / ".local/share/substrate-outpost" / ("collector-" + key)
             env.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -75,10 +89,12 @@ def settings(profile):
         cmd = [sys.executable]
     cmd += ["-Bu", str(HERE / "lease_sync.py")]
     extra = ["--repo", repo] if repo else []
+    if mirror:
+        extra.append("--prime-traces")
     subprocess.run([*cmd, "check", *extra], check=True, timeout=120)
     print(
         "Automatic event capture, CUDA expert routing and final checkpoints enabled.",
-        "Private dataset " + repo
+        "Private dataset " + repo + (" and personal Prime Traces" if mirror else "")
         if repo
         else "Local only. Set trace_repo for private Hub sync.",
         flush=True,
