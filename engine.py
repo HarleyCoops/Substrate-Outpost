@@ -27,13 +27,14 @@ from common import (
 
 def stage(source, dest, size):
     check(source.stat().st_size == size, "wrong source size")
-    block = 8 * 1024 * 1024
+    lanes = 64 if os.environ.get("OUTPOST_HOPPER") == "1" else 8
+    block = (4 if lanes == 64 else 8) * 1024 * 1024
     with source.open("rb") as src, dest.open("xb") as dst:
         dst.truncate(size)
 
         def part(lane):
-            start = size * lane // 8
-            end = size * (lane + 1) // 8
+            start = size * lane // lanes
+            end = size * (lane + 1) // lanes
             while start < end:
                 chunk = os.pread(src.fileno(), min(block, end - start), start)
                 check(
@@ -42,8 +43,8 @@ def stage(source, dest, size):
                 )
                 start += len(chunk)
 
-        with ThreadPoolExecutor(8) as pool:
-            list(pool.map(part, range(8)))
+        with ThreadPoolExecutor(lanes) as pool:
+            list(pool.map(part, range(lanes)))
 
 
 def verify(path, rows, sha):

@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -244,6 +245,24 @@ def command(client, sid, cmd, timeout=90):
     return response.stdout.strip()
 
 
+def upload_package(client, sid, archive, *, parallel=False):
+    """Use independent, numbered gateway writes. Verify the reassembled archive before execution."""
+    workers = 8 if parallel else 1
+    block = (1 if parallel else 8) * 1024**2
+    count = (archive.stat().st_size + block - 1) // block
+    check(0 < count <= 1000, "invalid package size")
+    with archive.open("rb") as source, tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        def upload_part(i):
+            part = Path(tmp) / f"pkg{i:03}"
+            part.write_bytes(os.pread(source.fileno(), block, i * block))
+            try:
+                client.upload_file(sid, REMOTE + "/" + part.name, str(part), timeout=140)
+            finally:
+                part.unlink()
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(upload_part, range(count)))
+
+
 def setup(client, sid, out, minutes=300, gpu="RTX_PRO_6000"):
     state = client.get(sid)
     check(
@@ -257,14 +276,7 @@ def setup(client, sid, out, minutes=300, gpu="RTX_PRO_6000"):
     print("GPU allocation", state.gpu_type, state.status, flush=True)
     command(client, sid, f"umask 077; mkdir -p {REMOTE}")
     archive = out / "box.tgz"
-    with archive.open("rb") as f:
-        i = 0
-        while chunk := f.read(8 * 1024**2):
-            local = out / f"pkg{i:03}"
-            local.write_bytes(chunk)
-            client.upload_file(sid, REMOTE + "/" + local.name, str(local), timeout=110)
-            local.unlink()
-            i += 1
+    upload_package(client, sid, archive, parallel=gpu == HOPPER)
     cmd = f'cd {REMOTE} && umask 077 && cat pkg??? > box.tgz && echo "{digest(archive)}  box.tgz" | sha256sum -c - && tar xzf box.tgz && ./pa/prime-agent --version && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv && stat -Lc %s /weights/final/intellect-4-i4-iq1s-q8.gguf'
     print(command(client, sid, cmd), flush=True)
 

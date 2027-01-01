@@ -281,7 +281,7 @@ def display(c, cli, root, sid, layer, once, record=False):
     while not (root / "released").exists():
         now = watch.optional(root / "bfcl/current.json")
         packet = {}
-        if (root / "status.json").is_file():
+        if watch.optional(root / "status.json").get("state") in ("ready", "busy"):
             try:
                 packet = json.loads(c.command(cli, sid, cmd, timeout=20))
                 errors = 0
@@ -300,6 +300,30 @@ def display(c, cli, root, sid, layer, once, record=False):
                 print("Feed interrupted, reconnecting", type(exc).__name__, flush=True)
                 time.sleep(4)
                 continue
+        if not packet and not record:
+            status = watch.optional(root / "status.json")
+            state = status.get("state", "preparing")
+            if (root / "allocation.json").exists():
+                try:
+                    used = c.command(
+                        cli,
+                        sid,
+                        f"cd {c.REMOTE} && "
+                        "du -B1 warm.gguf model.incoming model.gguf 2>/dev/null | head -1",
+                    )
+                    if used:
+                        state += (
+                            f"   {int(used.split()[0]) / 1e9:.2f} / 67.89 GB staged"
+                        )
+                except c.SandboxNotRunningError:
+                    break
+                except (c.APIError, c.SandboxError, RuntimeError, ValueError, OSError):
+                    pass
+            print(c.NAME, state, flush=True)
+            if once or not tty:
+                return
+            time.sleep(4)
+            continue
         if record:
             key = (
                 packet.get("state", {}).get("batch"),
@@ -330,6 +354,40 @@ def display(c, cli, root, sid, layer, once, record=False):
     )
 
 
+def comparisons(root):
+    """Display observations with both an emitted function frame and later feedback."""
+    from watch import optional, plain
+
+    report = optional(root / "outpost-measurements.json")
+    rows = [
+        r for r in report.get("calls", {}).values() if "call" in r and "feedback" in r
+    ]
+    if not rows:
+        print("Waiting for an archived function call and its feedback generation.")
+        return
+    print(
+        "From the first function-name prediction to the first prediction after tool feedback"
+    )
+    print(
+        "Function          Outcome  Positions        Changed sets  FFN cos   Residual cos   Entropy (nats)"
+    )
+    for row in rows:
+        a, b = row["call"], row["feedback"]
+        pos = f"{a['position']} → {b['position']}"
+        outcome = {True: "ok", False: "error", None: "pending"}[row.get("ok")]
+        ffn, residual = (
+            f"{row[key]:.4f}" if row[key] is not None else "n/a"
+            for key in ("ffn_cos", "residual_cos")
+        )
+        print(
+            f"{plain(row.get('tool', '?')):17} {outcome:8} {pos:16} {row['learned_changed']:2}/40"
+            f"         {ffn:9} {residual:14} {a['entropy']:.3f} → {b['entropy']:.3f}"
+        )
+    print(
+        "Cosines use layer 42. The selected expert set is compared at each learned layer."
+    )
+
+
 def main():
     import argparse
     import fcntl
@@ -337,7 +395,7 @@ def main():
     import controller as c
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("run", "watch", "sample"))
+    parser.add_argument("mode", choices=("run", "watch", "sample", "calls"))
     parser.add_argument("--layer", type=int, default=42)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
@@ -347,6 +405,9 @@ def main():
         "select the pilot profile",
     )
     root, sid = c.active()
+    if args.mode == "calls":
+        comparisons(root)
+        return
     cli = c.SandboxClient(c.APIClient())
     check(not cli.client.config.team_id, "select personal scope")
     if args.mode in ("watch", "sample"):

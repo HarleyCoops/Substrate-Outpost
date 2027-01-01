@@ -76,6 +76,8 @@ Once the allocation is recorded, launch these commands from another terminal wit
 "$OUTPOST_PYTHON" -Bu bfcl_pilot.py watch --layer 42
 ```
 
+Once a tool result has reached a later prediction, run `"$OUTPOST_PYTHON" -Bu bfcl_pilot.py calls` on the controller. This reads compact observations from disk and remains available after worker release.
+
 The pilot writes `bfcl-archive/<run>` on the 512 GB worker disk. The controller keeps compact local samples, measurement summaries and a request ticket per turn. The standard lease collector can publish private events and routing packets. Raw vectors and vocabulary logits remain in the private Prime filesystem archive. [Filesystem checkpoints](https://docs.primeintellect.ai/sandboxes/checkpoints) incur separate storage charges. Recovery checkpoints expire after 24 hours. The final checkpoint has no expiry and excludes mounted weight volumes.
 
 The archive process requests a graceful stop after all 18 turns, a durable final checkpoint and matching collector counts. Watch the supervisor for the final collection and release. If the agent or archive process fails, inspect the logs before the hard stop. Spot preemption can lose records since the last durable checkpoint. The watcher can show the latest local sample after release. Neither a sample nor a partial file constitutes a complete generation.

@@ -147,3 +147,28 @@ class Recording(unittest.TestCase):
         req = controller.request(dict(cfg, bfcl={}))
         self.assertEqual(req.gpu_type, "H100_80GB")
         self.assertTrue(req.spot)
+
+    def test_parallel_deployment(self):
+        import os
+
+        import engine
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "bytes"
+            src.write_bytes(bytes(range(256)) * 8192 + b"unaligned")
+            parts = {}
+
+            def accept(_sid, name, local, **kw):
+                parts[name] = Path(local).read_bytes()
+
+            controller.upload_package(
+                SimpleNamespace(upload_file=accept), "test", src, parallel=True
+            )
+            self.assertEqual(len(parts), 3)
+            self.assertEqual(
+                b"".join(parts[k] for k in sorted(parts)), src.read_bytes()
+            )
+            with patch.dict(os.environ, {"OUTPOST_HOPPER": "1"}):
+                engine.stage(src, root / "result", src.stat().st_size)
+            self.assertEqual((root / "result").read_bytes(), src.read_bytes())
