@@ -2,7 +2,7 @@
 
 **Deploy an open-weight agent on one GPU. Follow a tool call from the model’s expert selections to the file it produced and the test it passed or failed.**
 
-Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented **96 GB RTX PRO 6000 Blackwell**. Four chats can share one resident copy of the model. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves the evidence after each generation so you can inspect the run after the rental ends.
+Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on a single rented GPU. We ran four concurrent chats on a **96 GB RTX PRO 6000 Blackwell** and traced BFCL sessions one at a time on an **80 GB H100**. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves the evidence after each generation so you can inspect the run after the rental ends.
 
 **[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Get the Pi weight store on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store)
 
@@ -13,7 +13,7 @@ Outpost is the agent deployment platform for [Substrate](https://github.com/Harl
 | What to compare | [Substrate](https://github.com/HarleyCoops/Substrate) | Outpost |
 | --- | --- | --- |
 | What you can inspect | The calculation inside a selected expert | The actions an agent took while solving a task |
-| Tested hardware | Raspberry Pi 5, 16 GB RAM and NVMe | One Blackwell GPU with 96 GB VRAM |
+| Tested hardware | Raspberry Pi 5, 16 GB RAM and NVMe | One RTX PRO 6000 Blackwell (96 GB) or one H100 (80 GB) |
 | Weight layout | A page-aligned SUBI4ST store for on-demand reads | The corresponding quantized GGUF loaded on the GPU |
 | Example | [Follow an ARM64 dot product](https://github.com/HarleyCoops/Substrate#inside-expert-140) | [Match tool calls to tests](#can-we-trace-a-tool-call-all-the-way-to-its-test-result) |
 
@@ -102,7 +102,7 @@ That tells us which experts participated. To learn whether one helped push the p
 
 ## One model, four working sessions
 
-Outpost runs the quantized **284.33B-parameter INTELLECT-4**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and each session’s files on the same rented machine. A single NVIDIA RTX PRO 6000 Blackwell runs inference. The controller sends requests and retrieves results through Prime’s private gateway. No hosted inference API is involved.
+Outpost runs the quantized **284.33B-parameter INTELLECT-4**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and each session’s files on the same rented machine. The [CUDA build](cuda/) targets the GPU in the rental, SM120 for the RTX PRO 6000 Blackwell or SM90 for the H100. The controller sends requests and retrieves results through Prime’s private gateway. No hosted inference API is involved.
 
 In one test, four chats each asked Python to multiply a different pair of numbers. The model called the tool, read its result and returned the correct answer with the right session label in all four chats. The two batches of four took about 28 seconds from CLI launch. [How batching works](#concurrent-sessions)
 
@@ -112,9 +112,9 @@ In one test, four chats each asked Python to multiply a different pair of number
 
 ### How a 284B model fits on one GPU
 
-[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF** on Blackwell. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF** on either GPU. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
 
-The manifest contains **11,008 routed expert blocks**, 256 at each of 43 layers. Each block has three matrices. Every one of those matrices has 8,388,608 weights.
+The manifest contains **11,008 routed experts**, 256 at each of 43 layers. All of them use the same two weight formats across three matrices. Each matrix holds 8,388,608 weights in 32,768 quantization blocks.
 
 | Routed projection | GGML type | Bytes per 256 weights | Bytes per matrix |
 | --- | --- | ---: | ---: |
@@ -122,13 +122,17 @@ The manifest contains **11,008 routed expert blocks**, 256 at each of 43 layers.
 | Up | `IQ1_S` | 50 | 1,638,400 |
 | Down | `IQ2_XXS` | 66 | 2,162,688 |
 
-One expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared tensors and GGUF metadata add 8.02 GB, bringing the file to **63.23 GiB**. Leave additional VRAM for the KV cache and compute buffers. The [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L414-L466) include the scale and packed indices in those sizes.
+`IQ1_S` packs 256 weights into 50 bytes, or **1.5625 bits per weight** including scaling data. An 11-bit index picks a pattern of eight values from a [table of 2,048 patterns](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L1115-L1124). The [Pi kernel](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L35-L116) looks up the patterns, computes dot products with quantized input activations and applies the scale and shift. The down projection uses `IQ2_XXS` at **2.0625 bits per weight**.
+
+One routed expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared tensors and GGUF metadata add 8.02 GB, bringing the file to **63.23 GiB**. Leave additional VRAM for the KV cache and compute buffers. The [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L384-L429) include the scale and packed indices in those sizes.
 
 A token uses six routed experts per layer, plus one shared expert whose projections use `Q8_0`. That gives 258 routed selections per token. On the Pi, [the router](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/router.S#L489-L531) reads the type of each matrix and [the ARM64 dispatcher](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L245-L332) selects its dot-product kernel. Outpost runs the same quantized weights through CUDA kernels.
 
 The [public SUBI4ST release](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) contains the packed Pi store. For Outpost, [supply the quantized GGUF separately](SETUP.md). The [BF16 GGUF on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) contains the source weights used for calibration.
 
-The original worker reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. [Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
+The original Blackwell worker and the H100 pilot each reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. The H100 also reported 536.56 MiB of host model buffers. With one slot and a 24,576-token context, the H100 used 71,313 of 81,559 MiB of VRAM at startup. These figures describe this configuration. More slots or a longer context can increase memory use.
+
+[Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
 
 [Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. The built-in recorder links the two by tool call ID and generation.
 
