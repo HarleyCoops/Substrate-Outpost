@@ -6,6 +6,8 @@ Outpost is the agent deployment platform for [Substrate](https://github.com/Harl
 
 **[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Get the Pi weight store on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store)
 
+[Watch a BFCL tool decision](https://github.com/HarleyCoops/Substrate-Outpost/blob/native-live/BFCL.md) with the native Prime Agent harness and Outpost’s CUDA traces.
+
 ## How Outpost and Substrate fit together
 
 | What to compare | [Substrate](https://github.com/HarleyCoops/Substrate) | Outpost |
@@ -108,9 +110,21 @@ In one test, four chats each asked Python to multiply a different pair of number
 
 [Open in Mermaid Ink][architecture] · [Diagram source](docs/architecture.mmd)
 
-### Where the weights come from
+### How a 284B model fits on one GPU
 
-[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/Q8 GGUF** on Blackwell. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF** on Blackwell. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+
+The manifest contains **11,008 routed expert blocks**, 256 at each of 43 layers. Each block has three matrices. Every one of those matrices has 8,388,608 weights.
+
+| Routed projection | GGML type | Bytes per 256 weights | Bytes per matrix |
+| --- | --- | ---: | ---: |
+| Gate | `IQ1_S` | 50 | 1,638,400 |
+| Up | `IQ1_S` | 50 | 1,638,400 |
+| Down | `IQ2_XXS` | 66 | 2,162,688 |
+
+One expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared tensors and GGUF metadata add 8.02 GB, bringing the file to **63.23 GiB**. Leave additional VRAM for the KV cache and compute buffers. The [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L414-L466) include the scale and packed indices in those sizes.
+
+A token uses six routed experts per layer, plus one shared expert whose projections use `Q8_0`. That gives 258 routed selections per token. On the Pi, [the router](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/router.S#L489-L531) reads the type of each matrix and [the ARM64 dispatcher](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L245-L332) selects its dot-product kernel. Outpost runs the same quantized weights through CUDA kernels.
 
 The [public SUBI4ST release](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) contains the packed Pi store. For Outpost, [supply the quantized GGUF separately](SETUP.md). The [BF16 GGUF on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) contains the source weights used for calibration.
 

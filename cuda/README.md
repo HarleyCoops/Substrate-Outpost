@@ -15,7 +15,7 @@ The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost se
 | `fbb665905db40c8c8d96b854754f84d1a46788a6f62258c1a4743c6bf5eec82d` | Deployed graph patch |
 | `b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f` | Historical executable, default Outpost pin |
 | `6c347866077c8a41a5d3f4d5d5b4bcef7a4281bfe44922f4ac5d7dee37714823` | Pre-observation public executable in the comparison |
-| `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6` | Mixed IQ1_S/Q8 GGUF, 67,893,579,968 bytes |
+| `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6` | Mixed IQ1_S/IQ2_XXS/Q8_0 GGUF, 67,893,579,968 bytes |
 
 Compiler versions and build paths can change binary hashes. Pin your own reviewed artifact.
 
