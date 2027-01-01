@@ -1,0 +1,327 @@
+\documentclass[10pt,letterpaper]{article}
+\usepackage[margin=1in,footskip=30pt]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\usepackage{microtype,pgfplots,pgfplotstable}
+\pgfplotsset{compat=1.17}
+\usepackage[square,authoryear]{natbib}
+\usepackage[colorlinks,linkcolor=blue,citecolor=blue,urlcolor=blue,
+  pdftitle={Sigmoid Shape and Expert Allocation},pdfauthor={Christian Cooper}]{hyperref}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\alg}{a}
+\newcommand{\sig}{\sigma}
+\newcommand{\paperref}[2]{\href{https://arxiv.org/abs/#1}{#2}}
+\newcommand{\papertitle}{Sigmoid Shape and Expert Allocation}
+\setlength{\parindent}{15pt}
+\setlength{\parskip}{0pt}
+\raggedbottom
+\begin{document}
+\begingroup
+\centering
+\hrule height 4pt\vspace{12pt}
+{\LARGE\bfseries \papertitle\par}
+\vspace{12pt}\hrule height 1.6pt\vspace{17pt}
+{\large Christian Cooper\\Warre \& Vavasour\\Canmore, Alberta, Canada\par}
+\vspace{9pt}{\large January 1, 2027\par}
+\endgroup
+\vspace{8pt}
+\begin{abstract}
+We vary the sigmoid inside SwiGLU experts while holding their weight matrices and the current routing decision fixed. Two sigmoids with the same value and slope at the origin can reverse the relative magnitudes of two experts' outputs. We give an example in which one expert's share of the summed squared norms rises from 22\% to 70\%. In a separate experiment with random weights, the change alters the next router's top-six set on 16.24\% of inputs, although only 2.74\% of the selected experts are replaced. Matching the norm of the mixture does not remove the effect. We propose a test of both effects in a trained model.
+\end{abstract}
+
+\section{Introduction}
+Suppose a router sends a token to the same six experts twice, with the same six weights. Has it allocated the computation in the same way? It has, if we count the matrix multiplications. It need not have, if we measure the vectors the experts return.
+
+Gated linear units multiply two projections of an input \citep{dauphin}. In SwiGLU \citep{shazeer}, one of the projections passes through the Swish function \citep{ramachandran}. For an expert $i$ with input $x$ and mixture weight $r_i$, write
+\begin{equation}\label{eq:expert}
+ g_i=G_i x,\qquad u_i=U_i x,\qquad
+ v_i=r_i D_i\big[u_i\odot g_i\odot\sig(g_i)\big].
+\end{equation}
+Here $\odot$ denotes componentwise multiplication. The router chooses $i$ and $r_i$ before the expert evaluates (\ref{eq:expert}). The sigmoid in this equation belongs to the expert, not the router.
+
+\citet{shazeer} trained a model for each choice of nonlinearity. We ask a different question. Given one set of matrices, how much of the observed division of work depends on the precise shape of the sigmoid? We change that shape after dispatch and distinguish the immediate change in expert outputs from a possible change in a subsequent dispatch.
+
+\section{Two sigmoids}
+One way to change Swish is to replace $\sig(t)$ by $\sig(\beta t)$. This changes the slope of the sigmoid at zero. To hold the slope fixed, we instead interpolate between the logistic function and the derivative of squareplus with parameter four \citep{barron}:
+\begin{align}
+ \sig(t)&=\frac{1}{1+e^{-t}}, & \alg(t)&=\frac12\left(1+\frac{t}{\sqrt{t^2+4}}\right),\label{eq:pair}\\
+ s_\lambda(t)&=(1-\lambda)\sig(t)+\lambda\alg(t), & 0&\leq\lambda\leq1.\label{eq:blend}
+\end{align}
+We replace $\sig$ by $s_\lambda$ in (\ref{eq:expert}). No other parameter changes.
+
+\newpage
+% Embedded curve samples: no external files or shell escape required.
+\pgfplotstableread{%
+g logistic algebraic alpha share
+-8.00 0.000335350 0.014928750 0.00 22.254553
+-7.92 0.000363270 0.015218165 0.01 22.914937
+-7.84 0.000393514 0.015515942 0.02 23.575988
+-7.76 0.000426275 0.015822403 0.03 24.237364
+-7.68 0.000461762 0.016137883 0.04 24.898738
+-7.60 0.000500201 0.016462731 0.05 25.559795
+-7.52 0.000541839 0.016797317 0.06 26.220230
+-7.44 0.000586940 0.017142027 0.07 26.879752
+-7.36 0.000635794 0.017497264 0.08 27.538079
+-7.28 0.000688711 0.017863455 0.09 28.194944
+-7.20 0.000746029 0.018241045 0.10 28.850088
+-7.12 0.000808113 0.018630503 0.11 29.503266
+-7.04 0.000875360 0.019032321 0.12 30.154244
+-6.96 0.000948197 0.019447017 0.13 30.802796
+-6.88 0.001027088 0.019875136 0.14 31.448711
+-6.80 0.001112536 0.020317249 0.15 32.091786
+-6.72 0.001205084 0.020773961 0.16 32.731829
+-6.64 0.001305321 0.021245905 0.17 33.368657
+-6.56 0.001413884 0.021733752 0.18 34.002099
+-6.48 0.001531462 0.022238206 0.19 34.631992
+-6.40 0.001658801 0.022760011 0.20 35.258182
+-6.32 0.001796710 0.023299952 0.21 35.880527
+-6.24 0.001946061 0.023858856 0.22 36.498890
+-6.16 0.002107801 0.024437599 0.23 37.113145
+-6.08 0.002282953 0.025037105 0.24 37.723173
+-6.00 0.002472623 0.025658351 0.25 38.328866
+-5.92 0.002678009 0.026302370 0.26 38.930119
+-5.84 0.002900406 0.026970257 0.27 39.526839
+-5.76 0.003141213 0.027663168 0.28 40.118938
+-5.68 0.003401946 0.028382330 0.29 40.706335
+-5.60 0.003684240 0.029129044 0.30 41.288957
+-5.52 0.003989865 0.029904688 0.31 41.866736
+-5.44 0.004320734 0.030710723 0.32 42.439612
+-5.36 0.004678911 0.031548704 0.33 43.007529
+-5.28 0.005066629 0.032420277 0.34 43.570439
+-5.20 0.005486299 0.033327197 0.35 44.128298
+-5.12 0.005940522 0.034271325 0.36 44.681067
+-5.04 0.006432108 0.035254644 0.37 45.228714
+-4.96 0.006964089 0.036279264 0.38 45.771210
+-4.88 0.007539735 0.037347431 0.39 46.308532
+-4.80 0.008162571 0.038461538 0.40 46.840659
+-4.72 0.008836400 0.039624140 0.41 47.367578
+-4.64 0.009565319 0.040837957 0.42 47.889277
+-4.56 0.010353738 0.042105896 0.43 48.405749
+-4.48 0.011206406 0.043431059 0.44 48.916991
+-4.40 0.012128435 0.044816761 0.45 49.423003
+-4.32 0.013125318 0.046266546 0.46 49.923787
+-4.24 0.014202961 0.047784204 0.47 50.419351
+-4.16 0.015367706 0.049373788 0.48 50.909703
+-4.08 0.016626356 0.051039639 0.49 51.394856
+-4.00 0.017986210 0.052786405 0.50 51.874824
+-3.92 0.019455085 0.054619065 0.51 52.349625
+-3.84 0.021041347 0.056542958 0.52 52.819279
+-3.76 0.022753943 0.058563805 0.53 53.283806
+-3.68 0.024602428 0.060687745 0.54 53.743231
+-3.60 0.026596994 0.062921362 0.55 54.197580
+-3.52 0.028748496 0.065271721 0.56 54.646881
+-3.44 0.031068484 0.067746407 0.57 55.091162
+-3.36 0.033569223 0.070353558 0.58 55.530454
+-3.28 0.036263716 0.073101912 0.59 55.964791
+-3.20 0.039165723 0.076000848 0.60 56.394205
+-3.12 0.042289772 0.079060431 0.61 56.818732
+-3.04 0.045651171 0.082291459 0.62 57.238408
+-2.96 0.049266006 0.085705516 0.63 57.653270
+-2.88 0.053151136 0.089315017 0.64 58.063357
+-2.80 0.057324176 0.093133264 0.65 58.468707
+-2.72 0.061803466 0.097174494 0.66 58.869361
+-2.64 0.066608036 0.101453926 0.67 59.265361
+-2.56 0.071757542 0.105987813 0.68 59.656746
+-2.48 0.077272202 0.110793480 0.69 60.043559
+-2.40 0.083172696 0.115889360 0.70 60.425844
+-2.32 0.089480059 0.121295019 0.71 60.803643
+-2.24 0.096215542 0.127031169 0.72 61.177000
+-2.16 0.103400451 0.133119663 0.73 61.545959
+-2.08 0.111055967 0.139583468 0.74 61.910563
+-2.00 0.119202922 0.146446609 0.75 62.270859
+-1.92 0.127861566 0.153734086 0.76 62.626891
+-1.84 0.137051293 0.161471735 0.77 62.978703
+-1.76 0.146790340 0.169686053 0.78 63.326341
+-1.68 0.157095469 0.178403957 0.79 63.669850
+-1.60 0.167981615 0.187652476 0.80 64.009276
+-1.52 0.179461519 0.197458366 0.81 64.344664
+-1.44 0.191545349 0.207847637 0.82 64.676058
+-1.36 0.204240302 0.218844989 0.83 65.003506
+-1.28 0.217550224 0.230473152 0.84 65.327051
+-1.20 0.231475217 0.242752122 0.85 65.646738
+-1.12 0.246011284 0.255698316 0.86 65.962614
+-1.04 0.261149994 0.269323632 0.87 66.274722
+-0.96 0.276878195 0.283634466 0.88 66.583108
+-0.88 0.293177779 0.298630693 0.89 66.887816
+-0.80 0.310025519 0.314304662 0.90 67.188889
+-0.72 0.327392983 0.330640266 0.91 67.486373
+-0.64 0.345246539 0.347612136 0.92 67.780311
+-0.56 0.363547460 0.365185037 0.93 68.070747
+-0.48 0.382252125 0.383313524 0.94 68.357723
+-0.40 0.401312340 0.401941932 0.95 68.641282
+-0.32 0.420675748 0.421004749 0.96 68.921468
+-0.24 0.440286351 0.440427390 0.97 69.198322
+-0.16 0.460085115 0.460127389 0.98 69.471887
+-0.08 0.480010660 0.480015981 0.99 69.742204
+0.00 0.500000000 0.500000000 1.00 70.009314
+}\allocationdata
+\definecolor{inkblue}{RGB}{20,66,116}
+\definecolor{oxide}{RGB}{159,62,21}
+\pgfplotsset{pair/.style={width=.472\linewidth,height=4.85cm,
+    axis lines=left,axis line style={black!70},tick align=outside,
+    tick label style={font=\scriptsize},label style={font=\small},
+    grid=major,grid style={black!10},legend style={draw=none,fill=none,
+    font=\footnotesize,at={(0.025,.98)},anchor=north west},
+    every axis plot/.append style={line width=1pt,no marks}}}
+\noindent\begin{minipage}{\linewidth}
+\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[pair,xmin=-8,xmax=0,xtick={-8,-6,-4,-2,0},
+ ymin=.0001,ymax=1,ytick={.0001,.001,.01,.1,1},
+ xlabel={Gate input $t$},ylabel={Sigmoid value}]
+\addplot[inkblue] table[x=g,y=logistic]{\allocationdata};
+\addlegendentry{Logistic}
+\addplot[oxide,densely dashed] table[x=g,y=algebraic]{\allocationdata};
+\addlegendentry{Algebraic}
+\end{semilogyaxis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[pair,xmin=0,xmax=1,xtick={0,.25,.5,.75,1},
+ ymin=15,ymax=85,ytick={20,35,50,65,80},
+ xlabel={Shape parameter $\lambda$},ylabel={Share of squared norms (\%)}]
+\addplot[inkblue] table[x=alpha,y=share]{\allocationdata};
+\addplot[oxide,densely dashed] table[x=alpha,y expr=100-\thisrow{share}]{\allocationdata};
+\draw[thin,dotted] (axis cs:.461531,15)--(axis cs:.461531,50);
+\fill[black] (axis cs:.461531,50) circle(1.6pt);
+\node[font=\small,text=inkblue] at (axis cs:.91,75) {$A$};
+\node[font=\small,text=oxide] at (axis cs:.91,26) {$B$};
+\end{axis}
+\end{tikzpicture}\par\vspace{4pt}
+\raggedright\textbf{Figure 1:} Left: the two sigmoids on negative inputs, on a logarithmic scale. Right: changing the sigmoid continuously transfers the larger share from expert $B$ to expert $A$ in the example of Section~4. The router assigns equal weights throughout.
+\end{minipage}\par\vspace{10pt}
+
+Both functions take the value $1/2$ at zero and have derivative $1/4$ there. The difference in the actual multiplier on the up projection begins at fourth order:
+\begin{equation}\label{eq:fourth}
+ t\big[s_\lambda(t)-\sig(t)\big]=-\lambda t^4/96+O(t^6).
+\end{equation}
+The tails differ considerably. For $t\to-\infty$, $t\sig(t)\sim te^t$, whereas $t\alg(t)\sim 1/t$. At $t=-6$ the squared multiplier increases by a factor of about 108. This ratio has a small denominator: the multiplier itself changes from $-0.0148$ to $-0.1540$.
+
+There is a useful symmetry here. Since $s(-t)=1-s(t)$ for either sigmoid, the change in the multiplier is \emph{even} in $t$. At $+6$ the absolute change is exactly as large as at $-6$, and has the same sign. In one case a negative value becomes more negative. In the other a positive value becomes less positive. A large ratio on the negative side alone tells us little about the change in an expert's output.
+
+\section{Allocation at fixed routing}
+Let $S$ be the selected set and $y=\sum_{i\in S} v_i$ the routed output. We measure each expert's share of the sum of the squared norms of the weighted outputs:
+\begin{equation}\label{eq:share}
+ p_i=\frac{\norm{v_i}_2^2}{\sum_{j\in S}\norm{v_j}_2^2}.
+\end{equation}
+This is a distribution if the denominator is nonzero. It assigns no credit for task success. It also ignores cancellation: $v_1=v_2$ and $v_1=-v_2$ give the same shares for two nonzero vectors of equal norm. We therefore measure the mixture itself as well. The distinction between routing scores and output contributions also occurs in work on expert skipping \citep{zong}.
+
+For a fixed input, each vector is affine in $\lambda$. With $b_i=v_i(0)$ and $d_i=v_i(1)-b_i$,
+\begin{equation}\label{eq:quadratic}
+ \norm{v_i(\lambda)}^2=\norm{b_i}^2+2\lambda\langle b_i,d_i\rangle+\lambda^2\norm{d_i}^2.
+\end{equation}
+Thus, two evaluations per expert suffice to compute the shares for every intermediate shape at this site. In particular, the first change in squared norm depends on alignment with the original output. A large perturbation perpendicular to $b_i$ has no first-order effect on its squared norm.
+
+\newpage
+\section{A reversal with two experts}
+Consider two one-channel experts with equal routing weights. Set $(g_A,u_A)=(-4,1)$ and $(g_B,u_B)=(-1,1/2)$. Choose the weighted down projections to be the negative coordinate vectors $-e_1$ and $-e_2$. These choices give a two-dimensional mixture
+\begin{equation}
+ y_\lambda=(A_\lambda,B_\lambda)=\big(4s_\lambda(-4),\;s_\lambda(-1)/2\big).
+\end{equation}
+Expert $B$ initially returns the longer vector. At the other endpoint, expert $A$ does. The two lengths are equal at
+\begin{equation}
+ \lambda_* = \frac{B_0-A_0}{(A_1-A_0)-(B_1-B_0)}=0.46153\ldots .
+\end{equation}
+The construction deliberately favors a reversal. Its purpose is to exhibit one, not to estimate its frequency. Neither the selected set nor the routing weights have changed.
+
+\begin{center}
+\small
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+$\lambda$ & $A_\lambda$ & $B_\lambda$ & $p_A$ (\%) & Rotation ($^\circ$) & Switch (\%) \\
+\midrule
+0.00 & 0.07194 & 0.13447 & 22.25 & 0.00 & 0.00 \\
+0.10 & 0.08586 & 0.13484 & 28.85 & 4.34 & 2.41 \\
+0.25 & 0.10675 & 0.13540 & 38.33 & 10.10 & 5.61 \\
+0.50 & 0.14155 & 0.13633 & 51.87 & 17.93 & 9.96 \\
+0.75 & 0.17635 & 0.13727 & 62.27 & 23.96 & 13.31 \\
+1.00 & 0.21115 & 0.13820 & 70.01 & 28.65 & 15.92 \\ 
+\bottomrule
+\end{tabular}
+\end{center}
+\noindent\textbf{Table 1:} Exact construction, rounded for display. Rotation is the angle from $y_0$ to $y_\lambda$. The last column averages over orientations of a subsequent binary router, not over tokens.
+
+\subsection{A second router}
+Give the next router scores $A_\lambda$ and $B_\lambda$. It switches at the crossing above. A router that compares $A_\lambda+B_\lambda$ to zero never switches. Thus, even a reversal of the expert shares does not settle what happens to the next dispatch.
+
+For a less particular choice, let the next decision be the sign of $w^\top y$ with $w$ drawn uniformly from the unit circle. Two vectors separated by an angle $\theta\in[0,\pi]$ disagree on two arcs of total length $2\theta$. Hence
+\begin{equation}\label{eq:angle}
+ \Pr\{\operatorname{sign}(w^\top y_0)\ne\operatorname{sign}(w^\top y_\lambda)\}=\theta/\pi.
+\end{equation}
+At full substitution, the mixture turns by $28.65^\circ$. A randomly oriented boundary changes its decision with probability $0.1592$. Rescaling either vector by a positive scalar leaves this answer unchanged. Adding a residual vector before the decision need not.
+
+For a linear top-$k$ router with baseline scores $z$ and a score change $\delta$, a simple sufficient condition for retaining the set is
+\begin{equation}
+ 2\norm{\delta}_\infty < z_{(k)}-z_{(k+1)},
+\end{equation}
+where scores are sorted in decreasing order. Even if the lowest winner falls and the highest loser rises by the maximum amount, they cannot cross. The converse need not hold.
+
+\section{Random mixtures}
+To examine the effect in more than two dimensions, we constructed 32 independent, untrained blocks. Each receives 128 independent inputs $x\sim\mathcal N(0,I_{32})$. The first stage always evaluates the same six experts with weights $1/6$. Each expert has 64 channels. We draw the entries of $G_i,U_i,D_i$ independently from zero-mean normal distributions with respective variances $4/32$, $1/32$ and $1/64$. We use no biases, clipping, normalization or shared expert in this experiment.
+
+\newpage
+The second stage selects the six largest coordinates of $R(x+y_\lambda)$, where $R$ has 256 rows with independent $\mathcal N(0,1/32)$ entries. It computes no expert outputs. Each block reuses all matrices and inputs across conditions. This is a test of sensitivity to a change of shape, not a simulation of any particular checkpoint.
+
+For each input we record the total variation $\tfrac12\sum_i |p_i(\lambda)-p_i(0)|$ and the ratio $\norm{y_\lambda}/\norm{y_0}$. For the second router, let $T_0$ and $T_\lambda$ denote the two sets. We count both $\mathbf{1}\{T_0\ne T_\lambda\}$ and $1-|T_0\cap T_\lambda|/6$. A swap in rank within an unchanged set counts as neither.
+
+\begin{center}
+\small
+\begin{tabular*}{.99\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Current mixture} & \multicolumn{2}{c}{Next router} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Condition & TV (\%) & Norm ratio & Set changed (\%) & Replaced (\%) \\
+\midrule
+Logistic ($\lambda=0$) & 0.000 & 1.0000 & $0.00 \pm 0.00$ & $0.00 \pm 0.00$ \\
+$\lambda=0.25$ & 0.126 & 0.9926 & $4.44 \pm 0.26$ & $0.74 \pm 0.04$ \\
+$\lambda=0.50$ & 0.256 & 0.9853 & $8.54 \pm 0.33$ & $1.42 \pm 0.05$ \\
+Algebraic ($\lambda=1$) & 0.525 & 0.9710 & $16.24 \pm 0.45$ & $2.74 \pm 0.08$ \\
+\midrule
+Negative inputs only & 0.416 & 1.0025 & $12.52 \pm 0.41$ & $2.09 \pm 0.07$ \\
+Positive inputs only & 0.226 & 0.9684 & $10.96 \pm 0.47$ & $1.83 \pm 0.08$ \\
+\midrule
+Direction only & 0.525 & 1.0000 & $13.57 \pm 0.42$ & $2.27 \pm 0.07$ \\
+Gain only & 0.000 & 0.9710 & $9.91 \pm 0.38$ & $1.66 \pm 0.06$ \\ 
+\bottomrule
+\end{tabular*}
+\end{center}
+\noindent\textbf{Table 2:} Paired comparisons against the logistic baseline on 4,096 synthetic inputs. The last two columns give means $\pm$ one standard error across the 32 block means. The first two columns have standard errors below 0.003 percentage points and 0.0002, respectively.
+
+\subsection{Results}
+With the algebraic sigmoid, the next router changed its set on 665 of 4,096 inputs. It replaced only 673 of 24,576 memberships. Counting a set as changed whenever one expert differs gives a very different impression from counting the experts that differ. Meanwhile, the average total variation in output shares was only $0.00525$.
+
+We next changed the sigmoid only for negative or only for positive entries of $g_i$. The negative half changed more sets, by $1.56\pm0.61$ percentage points (paired standard error). The positive half accounted for most of the decrease in mixture norm. The two perturbations add exactly before the next router; their switch rates do not.
+
+To separate direction from gain, let $c=\norm{y_1}/\norm{y_0}$ for each input, now indexing $y$ by the interpolation parameter. We supplied the next router with
+\begin{equation}
+ x+y_1/c \quad\text{(direction only)},\qquad x+c\,y_0 \quad\text{(gain only)}.
+\end{equation}
+For the share calculation we applied the same scale factor to each constituent vector. Matching the baseline norm left a 13.57\% switch rate. Scaling all baseline vectors together left their shares exactly unchanged, yet changed 9.91\% of sets. In this control the direction of the expert sum stays fixed, but its size relative to the residual $x$ changes.
+
+\section{A test in a trained model}
+We propose to repeat the intervention at a single layer of INTELLECT-4, which Prime Intellect post-trained from DeepSeek-V4-Flash-Base \citep{prime}. The released configuration specifies six of 256 routed experts and one shared expert. The internal sigmoid is distinct from the square-root-of-softplus score used by the learned router \citep{config,deepseek}.
+
+\newpage
+\noindent For a fixed token prefix, we would record the selected indices, their weights and the projected inputs of all six routed experts in Substrate Outpost. We would keep the shared expert unchanged and apply the same $s_\lambda$ to the six routed experts. In the reference computation the gate is capped above at 10 and the up projection is clipped to $[-10,10]$ \citep{deepseek}. Both operations must precede the comparison. The replay at $\lambda=0$ must reproduce the original computation to the precision of the runtime.
+
+We would first check (\ref{eq:quadratic}) at that layer, using the weighted outputs before summation. We would then recompute the rest of the network with the original prefix and record the first later layer at which the selected set changes. The first three layers use token-indexed expert sets and must be reported separately. A change in their selected IDs at the same token would indicate a problem with the comparison. We would also record the gap between the last selected and first excluded scores at learned routers, since a small change can cross a close boundary.
+
+For an agent, one useful case is a repeated tool call after a successful result. On development examples, select a layer and a value of $\lambda$ before inspecting the evaluation cases. Compare the log probabilities of repeating the call and taking a specified alternative at their first differing token. Then let the agent run under the same tool and time limits. An independent task check must distinguish a useful correction from an agent that simply stops. Report newly solved problems alongside previously solved problems lost. These are proposed measurements; the experiments above used no language model weights.
+
+\paragraph{Reproducibility.} The accompanying \texttt{reproduce.py} generates the figure data and both tables with NumPy's PCG64 generator, using block indices 0 through 31 as seeds. The file \texttt{blocks.csv} contains the paired block means. Neither compilation nor replication requires a model download.
+
+\section{Conclusion}
+A routing trace can remain identical while two experts exchange places in output magnitude. Conversely, a common change of gain can alter a later routing decision without moving any current output share. When studying a change to SwiGLU, we would therefore keep the weighted expert vectors as well as the list of experts. The list alone cannot distinguish these cases.
+
+\begingroup\small
+\setlength{\bibsep}{3pt}
+\begin{thebibliography}{8}
+\bibitem[Barron(2021)]{barron} Jonathan T. Barron. \paperref{2112.11687}{Squareplus: A Softplus-Like Algebraic Rectifier}. arXiv:2112.11687, 2021.
+\bibitem[Dauphin et al.(2016)]{dauphin} Yann N. Dauphin, Angela Fan, Michael Auli, and David Grangier. \paperref{1612.08083}{Language Modeling with Gated Convolutional Networks}. arXiv:1612.08083, 2016.
+\bibitem[DeepSeek-AI(2026)]{deepseek} DeepSeek-AI. \href{https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/60d8d70770c6776ff598c94bb586a859a38244f1/inference/model.py}{DeepSeek-V4-Flash: Reference inference code}. \texttt{Gate}, \texttt{Expert} and \texttt{MoE}, revision \texttt{60d8d70}, 2026.
+\bibitem[Prime Intellect(2026a)]{prime} Prime Intellect. \href{https://www.primeintellect.ai/blog/intellect-4}{INTELLECT-4}. Model release and post-training report, 2026a.
+\bibitem[Prime Intellect(2026b)]{config} Prime Intellect. \href{https://huggingface.co/PrimeIntellect/INTELLECT-4/blob/443d0b7be99c37a3fd7a7bbdce1fb29ccb8c3a57/config.json}{INTELLECT-4: Model configuration}. Revision \texttt{443d0b7}, 2026b.
+\bibitem[Ramachandran et al.(2017)]{ramachandran} Prajit Ramachandran, Barret Zoph, and Quoc V. Le. \paperref{1710.05941}{Searching for Activation Functions}. arXiv:1710.05941, 2017.
+\bibitem[Shazeer(2020)]{shazeer} Noam Shazeer. \paperref{2002.05202}{GLU Variants Improve Transformer}. arXiv:2002.05202, 2020.
+\bibitem[Zong et al.(2026)]{zong} Zeliang Zong et al. \paperref{2612.18209}{Beyond the Gate: Contribution-Aware Expert Skipping for MoE LLMs}. arXiv:2612.18209, 2026.
+\end{thebibliography}
+\endgroup
+\end{document}
