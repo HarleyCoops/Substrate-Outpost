@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from common import (
-    ENGINE_SHA,
+    engine_sha,
     GGUF,
     SHA,
     SIZE,
@@ -160,7 +160,14 @@ def run():
     os.umask(0o077)
     import harness
     from batches import CONTEXT, SLOTS, Batcher
-    from harness import DEFAULT_MAX_TOKENS, MODEL, PROVIDER, OpenAIServer, tokenizer, write_models_config
+    from harness import (
+        DEFAULT_MAX_TOKENS,
+        MODEL,
+        PROVIDER,
+        OpenAIServer,
+        tokenizer,
+        write_models_config,
+    )
     from routing import TracedRPC
     from station import serve
 
@@ -176,7 +183,7 @@ def run():
     binary = Path("/traces/bin/i4-gpu-daemon-sm120")
     shutil.copyfile(binary, "daemon")
     os.chmod("daemon", 0o700)
-    check(digest(Path("daemon")) == ENGINE_SHA, "engine mismatch")
+    check(digest(Path("daemon")) == engine_sha(), "engine mismatch")
     check(digest(Path("pa/prime-agent")) == harness.X64, "agent mismatch")
     version = subprocess.check_output(
         ["./pa/prime-agent", "--version"], text=True
@@ -209,6 +216,14 @@ def run():
         "-t",
         "8",
     ]
+    recorder = None
+    cfg = Path("observability.json")
+    if cfg.is_file():
+        from observability import Recorder
+
+        recorder = Recorder(json.loads(cfg.read_bytes()), engine_sha())
+        cmd.append("--observe")
+        report["observation_run"] = recorder.run
     with open("engine.log", "w") as log:
         proc = subprocess.Popen(
             cmd,
@@ -217,7 +232,7 @@ def run():
             stderr=log,
             text=True,
             bufsize=1,
-            env=dict(os.environ, CUDA_VISIBLE_DEVICES="0"),
+            env=dict(os.environ, CUDA_VISIBLE_DEVICES="0", OUTPOST_LIVE="1"),
         )
         try:
 
@@ -241,6 +256,10 @@ def run():
             check(
                 banner.get("status") == "ready" and banner["load_ms"] > 0, "bad banner"
             )
+            if recorder:
+                check(
+                    banner.get("observation") == 1, "daemon lacks observation support"
+                )
             loaded = device()
             placement = audit(
                 Path("engine.log").read_text(errors="replace"),
@@ -256,7 +275,10 @@ def run():
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
-            traced = TracedRPC(rpc, report["engine_sha"])
+            live = banner.get("live") == 1
+            report["observation_mode"] = "live" if live else "routes only"
+            report["vector_archive"] = bool(recorder)
+            traced = TracedRPC(rpc, report["engine_sha"], recorder, live=live)
             report["expert_routing"] = "top6-43x6-v1"
 
             api_port = int(os.environ.get("OUTPOST_API_PORT", "0"))

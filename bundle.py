@@ -21,6 +21,8 @@ WORKER_FILES = (
     "station.py",
     "engine.py",
     "routing.py",
+    "watch.py",
+    "observability.py",
     "provider_trace.py",
     "route_dataset.py",
     "lease_capture.py",
@@ -105,6 +107,8 @@ def pack(out, profile):
             entry.size = len(data)
             target.addfile(entry, io.BytesIO(data))
 
+        if "observability" in profile:
+            add("observability.json", json.dumps(profile["observability"]).encode())
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
         tok_cfg = profile.get("tokenizer")

@@ -23,8 +23,12 @@ from prime_sandboxes import (
 from prime_sandboxes.models import VolumeMount
 
 import lease_recorder
+import watch
+import gsm8k
+import observability
+import observation_volumes
 from bundle import pack
-from common import check, digest, save
+from common import ENGINE_SHA, check, digest, engine_sha, save
 from workspace import label
 
 REMOTE = "/workspace/outpost"
@@ -43,6 +47,15 @@ RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; 
 
 def request(profile, hours=5):
     check(type(hours) is int and 5 <= hours <= 24, "expected 5 to 24 hours")
+    cfg = observability.config(profile)
+    writable = (
+        []
+        if not cfg
+        else [
+            VolumeMount(name=n, mount_path=str(path), read_only=False)
+            for n, path in zip(cfg["volumes"], observability.MOUNTS, strict=True)
+        ]
+    )
     return CreateSandboxRequest(
         name=profile.get("name") or NAME,
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
@@ -58,6 +71,7 @@ def request(profile, hours=5):
         volumes=[
             VolumeMount(name=profile["weights"], mount_path="/weights", read_only=True),
             VolumeMount(name=profile["engine"], mount_path="/traces", read_only=True),
+            *writable,
         ],
     )
 
@@ -183,6 +197,12 @@ def cli(argv=None, *, live=False):
         )
         subs.add_parser("stop")
     subs.add_parser("status")
+    gsm8k.options(
+        subs.add_parser("gsm8k", help="grade a fresh agent session per test question")
+    )
+    watch.options(
+        subs.add_parser("watch", help="watch the resident model by slot and layer")
+    )
     for name in ("sync", "ask", "raw", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
         p.add_argument("session", type=label)
@@ -279,7 +299,9 @@ def upload(client, sid, file, remote):
     )
 
 
-def exchange(client, sid, root, job, source=None, wait_s=1380, ticket=None):
+def exchange(
+    client, sid, root, job, source=None, wait_s=1380, ticket=None, interactive=False
+):
     # On a controller retry, follow the same queue entry instead of issuing
     # another model turn. A ticket is scoped to its original lease and prompt.
     check(ticket is None or job["action"] == "ask", "tickets are only for agent turns")
@@ -331,7 +353,8 @@ def exchange(client, sid, root, job, source=None, wait_s=1380, ticket=None):
     client.download_file(sid, prefix + ".result", str(local), timeout=40)
     response = json.loads(local.read_bytes())
     local.replace(folder / "result.json")
-    check(response["ok"], response.get("error", "remote request failed"))
+    if not interactive:
+        check(response["ok"], response.get("error", "remote request failed"))
     if "download_sha" in response:
         tmp = folder / "download.tmp"
         client.download_file(sid, prefix + ".tgz", str(tmp), timeout=240)
@@ -350,7 +373,46 @@ def exchange(client, sid, root, job, source=None, wait_s=1380, ticket=None):
     return response
 
 
+@contextlib.contextmanager
+def capture_disks(client, sid, out, disks, finish):
+    if not disks:
+        yield None
+        return
+    checkpoints = observation_volumes.Checkpoints(client, sid, out, disks)
+    previous = out / "volume-checkpoints.json"
+    if previous.is_file():
+        saved = json.loads(previous.read_bytes())
+        check(set(saved) == set(disks), "observation volume mismatch")
+        checkpoints.disks = saved
+        for disk in saved.values():
+            disk.pop("final_id", None)
+    else:
+        checkpoints.store()
+    try:
+        yield checkpoints
+    finally:
+        # No new work. Only a cleanly stopped process can produce a final receipt.
+        stopped = False
+        try:
+            stopped = (
+                command(
+                    client,
+                    sid,
+                    f"cd {REMOTE} && touch stop && for i in $(seq 1 60); do "
+                    "if test -f exitcode; then cat exitcode; break; fi; sleep 1; done",
+                    timeout=70,
+                )
+                == "0"
+            )
+        except observation_volumes.CHECKPOINT_ERRORS as exc:
+            print("Worker drain failed", type(exc).__name__, flush=True)
+        checkpoints.finish(
+            min(time.time() + 300, finish - lease_recorder.RESERVE), stopped
+        )
+
+
 def supervise(client, settings, paid, hours=5):
+    pin = engine_sha()
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / "supervisor.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -362,14 +424,8 @@ def supervise(client, settings, paid, hours=5):
             )
         recorder_cmd = lease_recorder.settings(settings)
         req = request(settings, hours)
-        for mount in req.volumes:
-            v = client.volumes.get(mount.name)
-            check(
-                v.namespace == settings["owner"]
-                and v.visibility.value == "PRIVATE"
-                and v.head_checkpoint_id,
-                "private volume check",
-            )
+        observation_volumes.validate(client, req, settings["owner"])
+        disks = [m.name for m in req.volumes if not m.read_only]
         out = Path(tempfile.mkdtemp(dir=STATE, prefix="lease-" if paid else "check-"))
         print("State:", out, flush=True)
         archive = pack(out, settings)
@@ -405,7 +461,9 @@ def supervise(client, settings, paid, hours=5):
             )
             check_lease(client, sid, expected_name=req.name)
             setup(client, sid, out, req.timeout_minutes)
-            env_parts = []
+            env_parts = [f"OUTPOST_ENGINE_SHA256={pin}"]
+            if pin != ENGINE_SHA:
+                env_parts.extend(["OUTPOST_CONTEXT=8192", "OUTPOST_BATCH=512"])
             for key, var in (
                 ("context", "OUTPOST_CONTEXT"),
                 ("slots", "OUTPOST_SLOTS"),
@@ -426,13 +484,14 @@ def supervise(client, settings, paid, hours=5):
             )
             job = client.start_background_job(sid, start)
             print("Worker:", job.job_id, flush=True)
-            monitor(client, sid, out, recorder, finish)
+            with capture_disks(client, sid, out, disks, finish) as checkpoints:
+                monitor(client, sid, out, recorder, finish, checkpoints)
 
 
-def monitor(client, sid, out, recorder, finish):
+def monitor(client, sid, out, recorder, finish, checkpoints=None):
     failures = 0
     last = None
-    drain = finish - lease_recorder.RESERVE
+    drain = finish - lease_recorder.RESERVE - (390 if checkpoints else 0)
     while time.time() < drain and not (out / "stop").exists():
         recorder.start()
         try:
@@ -463,6 +522,8 @@ def monitor(client, sid, out, recorder, finish):
             data = json.loads(state)
             save(out / "status.json", data)
             state = data["state"]
+        if checkpoints and state in ("ready", "busy"):
+            checkpoints.tick()
         if state != last:
             print("Worker:", state, flush=True)
             last = state
@@ -493,6 +554,8 @@ def main():
     root, sid = active()
     if args.cmd == "status":
         print("Collector", json.dumps(lease_recorder.status(root)))
+        if (root / "volume-checkpoints.json").is_file():
+            print("Volume checkpoints", (root / "volume-checkpoints.json").read_text())
         state = client.get(sid)
         print(
             state.status,
@@ -505,14 +568,19 @@ def main():
                 command(
                     client,
                     sid,
-                    f"if test -e {REMOTE}/status.json; then cat {REMOTE}/status.json; else printf preparing; fi",
+                    f"if test -e {REMOTE}/status.json; then cat {REMOTE}/status.json; else printf preparing; fi; "
+                    f"if test -e {REMOTE}/observation-status.json; then cat {REMOTE}/observation-status.json; fi",
                 )
             )
         return
     check_lease(client, sid)
     if args.cmd == "stop":
         (root / "stop").touch()
-        for _ in range(lease_recorder.RESERVE + 25):
+        for _ in range(
+            lease_recorder.RESERVE
+            + 25
+            + (390 if (root / "volume-checkpoints.json").exists() else 0)
+        ):
             if (root / "released").exists():
                 print((root / "released").read_text().strip())
                 return
@@ -524,6 +592,15 @@ def main():
             except BlockingIOError:
                 raise RuntimeError("shutdown still in progress, check status") from None
             if not (root / "released").exists():
+                receipt = root / "volume-checkpoints.json"
+                if receipt.is_file():
+                    # A dead supervisor cannot drain the three private volumes.
+                    saved = json.loads(receipt.read_bytes())
+                    until = datetime.fromisoformat(
+                        json.loads((root / "lease.json").read_bytes())["stop_utc"]
+                    ).timestamp()
+                    with capture_disks(client, sid, root, list(saved), until):
+                        pass
                 release(client, sid, root)
         return
     submit(client, sid, root, args)
@@ -531,6 +608,23 @@ def main():
 
 def submit(client, sid, root, args):
     """Submit a session command to a checked lease and keep local receipts."""
+    if args.cmd == "gsm8k":
+        with (root / "submit.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            gsm8k.run(
+                args,
+                root,
+                lambda job: exchange(client, sid, root, job, interactive=True),
+            )
+        return
+    if args.cmd == "watch":
+
+        def fetch(slot, back):
+            cmd = f"cd {REMOTE} && ./pa/python/bin/python3.12 -SB watch.py --packet --slot {slot} --back {back}"
+            return json.loads(command(client, sid, cmd, timeout=20))
+
+        watch.watch(args, fetch)
+        return
     session = label(args.session)
     job = {"action": args.cmd, "session": session}
     with (root / "submit.lock").open("a") as lock, tempfile.TemporaryDirectory() as td:

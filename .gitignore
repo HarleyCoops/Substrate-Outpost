@@ -26,3 +26,8 @@ lease-*/
 routing/
 private-observations/
 *.scores
+
+!profile.observations.example.json
+telemetry/
+*.obs
+*.routes

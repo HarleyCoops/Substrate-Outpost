@@ -7,7 +7,7 @@ import sys
 
 import controller as c
 from bundle import ROOT, WORKER_FILES
-from common import ENGINE_SHA, SHA, check, digest
+from common import ENGINE_SHA as ENGINE_SHA, SHA, check, digest, engine_sha
 from harness import X64
 
 
@@ -46,7 +46,7 @@ def inspect_worker(client, sid, expected_name=None):
     if status["state"] in ("ready", "busy"):
         check(
             status.get("gguf_sha") == SHA
-            and status.get("engine_sha") == ENGINE_SHA
+            and status.get("engine_sha") == engine_sha()
             and status.get("agent_sha") == X64
             and status.get("slices") == 34223,
             "model, daemon or Prime Agent does not match this release",
@@ -75,7 +75,9 @@ def main(argv=None):
         "run prime login and select your personal account",
     )
     client = c.SandboxClient(api)
-    sid = args.sandbox if getattr(args, "sandbox", None) else discover(client, args.name)
+    sid = (
+        args.sandbox if getattr(args, "sandbox", None) else discover(client, args.name)
+    )
     expected = None if getattr(args, "sandbox", None) else args.name
     status = inspect_worker(client, sid, expected_name=expected)
     if args.cmd == "status":

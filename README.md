@@ -1,5 +1,7 @@
 # Substrate Outpost
 
+**Native live observer** · This branch adds the [main worker’s live measurements](https://github.com/HarleyCoops/Substrate-Outpost/blob/main/OBSERVATIONS.md) to native agent, MCP and benchmark jobs. Use the [main CUDA build and qualification probe](https://github.com/HarleyCoops/Substrate-Outpost/tree/main/cuda). For the updated daemon use F32 KV, 8,192 context per slot and four slots with batch and microbatch 512. Set `OUTPOST_ENGINE_SHA256` to its digest on the launcher and clients. Historical binaries support completed routes only. Use `./outpost watch --layer 42` alongside `./outpost gsm8k --count 3` on a new worker. This branch does not modify existing deployments.
+
 **A persistent workstation for INTELLECT-4 on rented hardware.**
 
 Outpost runs the complete quantized model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and a working directory on the same cluster. The controller rents compute, transfers files and retrieves results. It never calls a hosted inference API.

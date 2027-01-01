@@ -76,4 +76,11 @@ def decision(stats, stream, parsed, offset=0, previous=""):
         if call.span
     ]
     kind = "call" if frames else ("rejected" if parsed.malformed_calls else "answer")
-    routing.link(stats, stream, kind, frames, previous)
+    routing.link(
+        stats,
+        stream,
+        kind,
+        frames,
+        previous,
+        tool=parsed.tool_calls[0].name if frames else None,
+    )

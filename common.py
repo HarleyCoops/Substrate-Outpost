@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -17,6 +18,13 @@ ENGINE_SHA = "b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f"
 def check(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def engine_sha():
+    """Pin the exact binary before deployment and on each connecting client."""
+    value = os.environ.get("OUTPOST_ENGINE_SHA256", ENGINE_SHA)
+    check(re.fullmatch(r"[0-9a-f]{64}", value), "invalid OUTPOST_ENGINE_SHA256")
+    return value
 
 
 def digest(path):
