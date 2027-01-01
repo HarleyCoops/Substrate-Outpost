@@ -4,7 +4,7 @@ import time
 
 from prime_sandboxes import APIError, SandboxError
 
-from common import ENGINE_SHA, check, engine_sha, save
+from common import LEGACY_ENGINE_SHA, check, engine_sha, save
 from observability import VOLUME_GIB
 
 CHECKPOINT_ERRORS = (APIError, SandboxError, OSError, RuntimeError, ValueError)
@@ -21,7 +21,7 @@ def validate(client, req, owner):
             check(v.head_checkpoint_id, "unpublished input volume")
         else:
             check(
-                engine_sha() != ENGINE_SHA,
+                engine_sha() != LEGACY_ENGINE_SHA,
                 "observations require a rebuilt --observe daemon pin",
             )
             check(v.size_gb >= VOLUME_GIB, "need 8192 GiB per observation disk")

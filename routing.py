@@ -72,7 +72,11 @@ class TracedRPC:
             return self.rpc(cmd=cmd, **request)
         sessions = request["sessions"] if cmd == "generate_concurrent" else [request]
         total = sum(len(s["prompt_tokens"]) + s["max_new_tokens"] - 1 for s in sessions)
-        if total > CAPACITY:
+        # The instrumented daemon accepts one raw-vector window per RPC.
+        # Preserve every slot by submitting independent sequences in order.
+        if total > CAPACITY or (
+            len(sessions) > 1 and getattr(self.recorder, "full", False)
+        ):
             check(len(sessions) > 1, "single request exceeds CUDA route capacity")
             # Large native contexts can exceed the shared ring, even with four slots.
             rows = [self(cmd="generate", **s) for s in sessions]
@@ -98,6 +102,8 @@ class TracedRPC:
                 "unavailable"  # separate private format, never in the legacy index
             )
             capture = self.recorder.begin(batch, sessions)
+            if getattr(self.recorder, "full", False):
+                check(capture, "full recording unavailable, worker stopping")
             if capture:
                 request["observation"] = capture
         states = {}

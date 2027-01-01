@@ -31,7 +31,7 @@ import gsm8k
 import observability
 import observation_volumes
 from bundle import pack
-from common import ENGINE_SHA, check, digest, engine_sha, save
+from common import LEGACY_ENGINE_SHA, check, digest, engine_sha, save
 from workspace import label
 
 REMOTE = "/workspace/outpost"
@@ -56,7 +56,7 @@ def request(profile, hours=5):
     cfg = observability.config(profile)
     writable = (
         []
-        if not cfg
+        if not cfg or "volumes" not in cfg
         else [
             VolumeMount(name=n, mount_path=str(path), read_only=False)
             for n, path in zip(cfg["volumes"], observability.MOUNTS, strict=True)
@@ -67,7 +67,7 @@ def request(profile, hours=5):
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
-        disk_size_gb=512 if "bfcl" in profile else 110,
+        disk_size_gb=512 if "bfcl" in profile else (cfg or {}).get("disk_gib", 110),
         gpu_type=gpu,
         gpu_count=1,
         spot=profile.get("spot", True),
@@ -449,6 +449,10 @@ def supervise(client, settings, paid, hours=5):
             )
         recorder_cmd = lease_recorder.settings(settings)
         req = request(settings, hours)
+        cfg = observability.config(settings)
+        print("Capture mode", cfg["mode"] if cfg else "routes", "disk GiB", req.disk_size_gb, flush=True)
+        if cfg and "volumes" not in cfg:
+            print("Checkpoint the private worker archive before release.", flush=True)
         observation_volumes.validate(client, req, settings["owner"])
         disks = [m.name for m in req.volumes if not m.read_only]
         out = Path(tempfile.mkdtemp(dir=STATE, prefix="lease-" if paid else "check-"))
@@ -491,7 +495,7 @@ def supervise(client, settings, paid, hours=5):
                 env_parts.append("OUTPOST_BFCL=1")
                 if req.gpu_type == HOPPER:
                     env_parts.append("OUTPOST_HOPPER=1")
-            if pin != ENGINE_SHA:
+            if pin != LEGACY_ENGINE_SHA:
                 env_parts.extend(["OUTPOST_CONTEXT=8192", "OUTPOST_BATCH=512"])
             for key, var in (
                 ("context", "OUTPOST_CONTEXT"),

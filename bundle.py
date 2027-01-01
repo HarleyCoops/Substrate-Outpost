@@ -3,16 +3,20 @@
 import hashlib
 import io
 import json
+import os
 import tarfile
 import zipfile
 from pathlib import Path
 
-from common import check, digest, store_ranges
+import observability
+from common import ENGINE_SHA, LEGACY_ENGINE_SHA, check, digest, engine_sha, store_ranges
 from harness import X64
 from intellect4 import TOKENIZER_SHA
 
 ROOT = Path(__file__).resolve().parent
+LOCAL_DAEMON = Path.home() / ".local/share/substrate-outpost/bin/i4-gpu-daemon-sm120"
 WORKER_FILES = (
+    "observe.py",
     "common.py",
     "intellect4.py",
     "batches.py",
@@ -94,6 +98,31 @@ def prime_runtime(add, folder):
             add(base + str(path), p.read_bytes())
 
 
+def recording_files(add, profile):
+    cfg = observability.config(profile)
+    pin = engine_sha()
+    if cfg:
+        check(
+            pin != LEGACY_ENGINE_SHA,
+            "routes-only daemon, build cuda/ with --observe support",
+        )
+        add("qualify.py", (ROOT / "cuda/qualify.py").read_bytes())
+    binary = os.environ.get("OUTPOST_DAEMON") or profile.get("daemon")
+    if not binary and pin == ENGINE_SHA and LOCAL_DAEMON.is_file():
+        binary = LOCAL_DAEMON
+    if binary:
+        data = Path(binary).expanduser().read_bytes()
+        check(hashlib.sha256(data).hexdigest() == pin, "local daemon pin mismatch")
+        add("bundled-daemon", data, True)
+    elif cfg:
+        check(
+            "OUTPOST_ENGINE_SHA256" in os.environ,
+            "set daemon in your profile or OUTPOST_DAEMON to the instrumented binary, "
+            "or set OUTPOST_ENGINE_SHA256 for a verified instrumented engine volume",
+        )
+    add("observability.json", json.dumps(cfg or {"mode": "routes"}).encode())
+
+
 def pack(out, profile):
     path = out / "box.tgz"
     with tarfile.open(path, "w:gz", compresslevel=3) as target:
@@ -111,8 +140,8 @@ def pack(out, profile):
             from bfcl_pilot import package
 
             package(add, profile)
-        if "observability" in profile:
-            add("observability.json", json.dumps(profile["observability"]).encode())
+        else:
+            recording_files(add, profile)
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
         tok_cfg = profile.get("tokenizer")

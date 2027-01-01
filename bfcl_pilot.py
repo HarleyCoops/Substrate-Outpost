@@ -81,7 +81,7 @@ def package(add, profile):
     check(digest(daemon) == engine_sha(), "wrong pilot daemon")
     add("pilot-daemon", daemon.read_bytes(), True)
     add("qualify.py", (Path(cfg["cuda"]) / "qualify.py").read_bytes())
-    for file in ("bfcl_bridge.py", "observe.py", "bfcl_observe.py"):
+    for file in ("bfcl_bridge.py", "bfcl_observe.py"):
         add(file, Path(__file__).with_name(file).read_bytes())
     for name in [*MODULES.values(), "long_context"]:
         rel = SOURCE + "/" + name + ".py"

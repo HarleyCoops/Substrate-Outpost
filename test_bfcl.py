@@ -110,6 +110,7 @@ class Recording(unittest.TestCase):
             tempfile.TemporaryDirectory() as td,
             chdir(td),
             patch.object(obs, "Device"),
+            patch("shutil.disk_usage", return_value=SimpleNamespace(free=512 * obs.GIB)),
         ):
             rec = obs.Recorder({}, "engine", pilot=True)
             session = {
@@ -133,9 +134,9 @@ class Recording(unittest.TestCase):
             ):
                 rec.begin("batch2", [session])
 
-    def test_pilot_leaves_other_rentals_alone(self):
+    def test_pilot_and_regular_workers_reserve_capture_space(self):
         cfg = {"weights": "w", "engine": "e"}
-        self.assertEqual(controller.request(cfg).disk_size_gb, 110)
+        self.assertEqual(controller.request(cfg).disk_size_gb, 512)
         req = controller.request(dict(cfg, bfcl={}))
         self.assertEqual(req.disk_size_gb, 512)
         self.assertTrue(all(m.read_only for m in req.volumes))

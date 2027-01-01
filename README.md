@@ -2,6 +2,8 @@
 
 [Watch a simulated tool call](BFCL.md) from the first predicted token of its name to the next prediction after its result. The BFCL v3 pilot uses native Prime Agent sessions, local INTELLECT-4 inference and Outpost’s own CUDA recorder.
 
+**Full capture is the default.** Standard launches take the instrumented binary via profile `daemon` or `OUTPOST_DAEMON` and verify the pinned digest. The BFCL profile keeps its own pinned binary and single slot. Full capture writes all predicted tokens' expert vectors, vocabulary logits and stage statistics to private worker storage. Retain a filesystem checkpoint before stopping. Standard workers use 512 GiB of scratch disk by default. See [capture settings](https://github.com/HarleyCoops/Substrate-Outpost/blob/main/OBSERVATIONS.md#full-capture-on-the-worker) for the three-volume and explicit routes-only options.
+
 **Native live observer** · This branch adds the [main worker’s live measurements](https://github.com/HarleyCoops/Substrate-Outpost/blob/main/OBSERVATIONS.md) to native agent, MCP and benchmark jobs. Use the [main CUDA build and qualification probe](https://github.com/HarleyCoops/Substrate-Outpost/tree/main/cuda). For the updated daemon use F32 KV, 8,192 context per slot and four slots with batch and microbatch 512. Set `OUTPOST_ENGINE_SHA256` to its digest on the launcher and clients. Historical binaries support completed routes only. Use `./outpost watch --layer 42` alongside `./outpost gsm8k --count 3` on a new worker. This branch does not modify existing deployments.
 
 **A persistent workstation for INTELLECT-4 on rented hardware.**
