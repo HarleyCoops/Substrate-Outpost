@@ -2,7 +2,7 @@
 
 One Linux x86-64 process loads the INTELLECT-4 GGUF and accepts token IDs over stdin. It runs greedy decoding and can record the six expert IDs selected at each of 43 layers. The default deployment target is a **96 GB NVIDIA RTX PRO 6000 Blackwell**, compute capability 12.0. The default build emits SM120 machine code. The BFCL pilot also supports SM90 for an H100.
 
-The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost sets `OUTPOST_LIVE=1` or a standalone caller passes `--observe`. The worker automatically requests a bounded live feed on supported binaries. Rebuild, qualify on the target GPU and pin the new digest before using this mode.
+The [expert recorder](../OBSERVATIONS.md) starts with the standard worker. It uses `--observe`, a bounded live feed and private numerical files. Every full launch checks token and route parity with fusion and CUDA graphs disabled.
 
 ## What came from the deployment
 
@@ -13,7 +13,8 @@ The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost se
 | SHA-256 | Artifact |
 | --- | --- |
 | `fbb665905db40c8c8d96b854754f84d1a46788a6f62258c1a4743c6bf5eec82d` | Deployed graph patch |
-| `b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f` | Historical executable, default Outpost pin |
+| `b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f` | Historical executable, explicit routes-only use |
+| `f71186bb1f9b327f9767c71288417a2a547eed9434f20f5476347074bfca805f` | Qualified SM120 observer, default Outpost pin |
 | `6c347866077c8a41a5d3f4d5d5b4bcef7a4281bfe44922f4ac5d7dee37714823` | Pre-observation public executable in the comparison |
 | `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6` | Mixed IQ1_S/IQ2_XXS/Q8_0 GGUF, 67,893,579,968 bytes |
 
@@ -83,9 +84,10 @@ grep -F 'offloaded 44/44 layers to GPU' cuda/out/load.log
 
 ## Use the binary with Outpost
 
-Place the executable at `bin/i4-gpu-daemon-sm120` in your own private engine volume. Keep the weight volume separate. Before preflight and launch, export the expected digest on the controller. Give each `outpost-live` client the same trusted value.
+Use `OUTPOST_DAEMON` or the profile’s `daemon` field for a controller-local binary. The release pin also permits an installed copy at `~/.local/share/substrate-outpost/bin/i4-gpu-daemon-sm120`. A bundled file takes priority over the engine volume. Alternatively, mount your instrumented executable as `bin/i4-gpu-daemon-sm120` on the private engine volume and export its trusted digest. Give each live client the same pin.
 
 ```bash
+export OUTPOST_DAEMON="$PWD/cuda/out/i4-gpu-daemon-sm120"
 export OUTPOST_ENGINE_SHA256="$(sha256sum cuda/out/i4-gpu-daemon-sm120 | cut -d' ' -f1)"
 ./outpost start
 ```
@@ -94,10 +96,10 @@ Follow [deployment setup](../SETUP.md#launch-a-new-worker) for the model, tokeni
 
 ## Read the protocol
 
-The deployment command runs from the worker directory after staging.
+The full deployment command runs from the worker directory after staging and qualification.
 
 ```bash
-./daemon -m model.gguf -ngl 999 --no-mmap --kv-type f32 \
+./daemon --observe -m model.gguf -ngl 999 --no-mmap --kv-type f32 \
   -c 32768 -b 512 -ub 512 --n-seq-max 4 -t 8
 ```
 

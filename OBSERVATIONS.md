@@ -6,7 +6,7 @@ This experiment compares consecutive calls with identical tool names, arguments,
 
 ## Watch a worker during inference
 
-Observation belongs to the worker. All sessions, benchmark jobs and tool calls that use the resident daemon share the same measurement path. The live display needs no extra volume. Rebuild and [qualify the new daemon](#qualify-before-the-benchmark) first, install it in a private engine volume and pin its digest. A historical binary can only show the last completed routing packet. Check the worker's `observation_mode` and `vector_archive` fields before interpreting a run.
+Full capture applies to the inference worker. All sessions, benchmarks and tools using the resident daemon share the same measurement path. Supply the [instrumented executable](cuda/#use-the-binary-with-outpost). The worker compares a short token and routing probe in three configurations before accepting prompts.
 
 From the controller of a running Outpost, open a terminal and leave the observer attached.
 
@@ -17,7 +17,7 @@ From the controller of a running Outpost, open a terminal and leave the observer
 Use a second terminal to run the [GSM8K pilot](gsm8k.py). It uses the same agent queue as chat. It does not launch a GPU.
 
 ```bash
-./outpost gsm8k --count 3
+./outpost gsm8k --count 5
 ```
 
 The controller verifies [OpenAI’s pinned test split](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/data). Each problem gets a fresh session and a prompt asking the agent to check arithmetic with Python. The model can answer without using a tool. The controller holds the reference solutions and checks only the last line for an integer, optionally prefixed by `####`. It records tool success, exact answer correctness, elapsed time and the generation IDs separately in the private `experiments/gsm-*/pilot.json` file. Use `--file test.jsonl` for offline operation. Use `--offset 3 --count 3` for the next three test rows. A small consecutive sample measures the setup and gives no estimate of full benchmark accuracy.
@@ -29,11 +29,29 @@ For a connection from a second controller use `./outpost-live watch` or `./outpo
 * The worker keeps a private circular buffer of 256 forward positions per slot. A new generation starts a new view. With four slots the frames occupy at most 20 MiB plus filesystem overhead. Each synchronized forward publishes real positions. Polling shows samples, so fast tokens can pass between refreshes. Prefill updates at chunk boundaries.
 * The display shows six routed IDs per layer. Brightness tracks each weighted output's magnitude relative to the strongest routed expert in that layer. `H` marks hash routing and `L` learned routing. The selected layer expands to five stage energies for all six experts plus the shared expert, the largest absolute SwiGLU channel and its fraction of squared magnitude. The view includes the input, residuals, cancellation, rank gap and sampled prediction statistics when available.
 * `./outpost watch --slot 0 --layer 42 --back 1 --once` reads the preceding position. `--json --once` includes all layers, mixture weights, channel concentration and seven absolute-magnitude bins per SwiGLU vector. The bins are zero, (0,0.001), [0.001,0.01), [0.01,0.1), [0.1,1), [1,10) and [10,∞). The live view omits token content and tool arguments. Use the recorded events for complete tool results and the exact predictor span.
-* The live feed reads intermediate tensors back to the worker CPU. It measures selected stages rather than recording every multiply. Capture may slow the agent or change kernel fusion. A failed observation reports a gap. The normal routing recorder continues independently. To compare exact directions across generations, enable the archive below.
+* Reading intermediate tensors back to the worker CPU increases latency. The archive records selected graph nodes. A difference at a node can suggest an experiment, but cannot establish what caused a token choice.
 
-## Storage plan for the optional vector archive
+## Full capture on the worker
 
-Merge [this profile fragment](profile.observations.example.json) into a **copy** of your [normal launch profile](SETUP.md). The default profile continues to capture standard routes. The experiment uses three dedicated private writable disks alongside the two existing read-only volumes for the model and engine. The controller checks owner, privacy, nominal capacity and a new daemon pin before renting. After mounting, the worker checks distinct devices and free space before starting inference. The controller does not create or grow storage.
+The default profile omits `observability` or sets `{"mode":"full","disk_gib":512}` under that key. The disk setting accepts 192–1,024 GiB and includes the staged GGUF. The archive lives under `/workspace/outpost/private-observations/<run>/`.
+
+| Scope | Private numerical record |
+| --- | --- |
+| Each new forward position | Six routed IDs and weights per layer, 256 raw logits, transformed scores, bias, ranking scores and rank gap on learned layers, routed and shared stage statistics, FFN output and post-layer residual vectors |
+| Each sampled prediction, including discarded attempts | Selected token, log probability, top alternatives, entropy, top-two margin, stop probability, all 129,280 FP32 logits and raw expert vectors at all 43 layers. These include the input, gate, up, SwiGLU, down, weighted outputs and the residuals before and after the layer. |
+| Each complete batch | Manifest with checksums, prediction range, coverage, timing and available GPU energy counters |
+
+The first predictor is the final prompt position. Raw expert vectors cover predictions through the last sampled token. Cached prefixes retain their original trace links. The current CUDA writer accepts one raw window per request, so full capture processes simultaneous sequences in order. The worker checks the frame headers and sampled token IDs before committing each manifest. It refuses a full run when the maximum requested generation cannot fit above the 8 GiB reserve, or when a previous full recording failed. Inspect `observation-status.json` for counts and errors. The 1,024-position limit in the legacy score exporter does not apply here.
+
+Allow about 3.78 MB per new position plus 26.23 MB per sampled prediction. A run with 7,085 positions and 1,755 predictions would require about 73 GB. Actual usage varies with context, output length and retries.
+
+**Retention matters.** The worker disk is private and ephemeral. Before release, keep a private filesystem checkpoint through Prime or select dedicated volumes when launching. Checkpoints use additional storage and may incur charges. The compact Hub and Prime Traces exports omit the raw numerical archive. The usual session sync covers workspace and conversation files only.
+
+Use `{"mode":"routes"}` for the lighter path. A historical routes-only binary requires an explicit digest. The controller rejects that known binary for full or window capture before allocation.
+
+## Dedicated observation volumes
+
+Replace the profile’s entire `observability` object with [this example](profile.observations.example.json) for targeted windows on three dedicated private disks. To keep all predictions on these volumes, use `mode: full` and the same three names, omitting `window` and `repeat_layer`. Existing profiles declaring a window or repeat trigger retain targeted capture. The controller checks ownership, privacy and size before rental. The worker then checks distinct devices and available space.
 
 | Disk | Size | Mount |
 | --- | ---: | --- |
@@ -49,7 +67,7 @@ for n in 01 02 03; do
 done
 ```
 
-Each daemon batch writes to the disk with the most free space. The recorder budgets 25,000,000,000,000 bytes for the run's observation streams, with 8 GiB reserved per disk and additional headroom for route copies and manifests. It checks space every 8 MiB and at batch boundaries. If an observation fails, standard route capture continues and the worker increments the skipped count. Only batches with a completed JSON manifest should enter an analysis.
+Each daemon batch writes to the disk with the most free space. The recorder budgets 25,000,000,000,000 bytes for the run's observation streams, with 8 GiB reserved per disk and additional headroom for route copies and manifests. It checks space every 8 MiB and at batch boundaries. In window mode, standard routing can continue after an observation failure. The worker increments the skipped count. Only batches with a completed JSON manifest should enter an analysis.
 
 At 2,175,221 forward positions, the continuous layer records alone would take **8.22 TB** (3,777,376 bytes per position). Add token predictions, manifests and route packets. Each extra raw layer costs 598,036 bytes per position, plus 517,140 bytes for full FP32 logits per sampled position in a window. Saving all layers and logits at every position would take about 65.28 TB at that scale.
 

@@ -319,7 +319,7 @@ def invoke(folder, task, infer, local=False):
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=err,
-                    timeout=600,
+                    timeout=3600 if os.environ.get("OUTPOST_FULL_CAPTURE") == "1" else 600,
                     check=False,
                 ).returncode
             wall = time.monotonic() - start

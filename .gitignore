@@ -35,3 +35,6 @@ private-observations/
 *.routes
 
 telemetry/
+bundled-daemon
+cuda/out*/
+i4-gpu-daemon-sm*

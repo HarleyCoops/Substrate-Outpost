@@ -17,7 +17,7 @@ import observation_volumes as disks
 import observe
 import route_dataset
 import routing
-from common import ENGINE_SHA
+from common import ENGINE_SHA, LEGACY_ENGINE_SHA
 from test_routing import rpc
 
 PROFILE = json.loads(
@@ -41,7 +41,7 @@ class Volumes(unittest.TestCase):
         v.visibility.value = "PRIVATE"
         v.size_gb = 8192
         with (
-            patch.dict(os.environ, OUTPOST_ENGINE_SHA256=ENGINE_SHA),
+            patch.dict(os.environ, OUTPOST_ENGINE_SHA256=LEGACY_ENGINE_SHA),
             self.assertRaises(ValueError),
         ):
             disks.validate(client, req, "owner")

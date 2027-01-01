@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from common import ENGINE_SHA, GGUF, SHA, SIZE, check, digest, engine_sha, rate, save
+from common import GGUF, SHA, SIZE, check, digest, engine_sha, rate, save
 
 
 def stage(source, dest, size):
@@ -151,7 +151,9 @@ def run():
     from routing import TracedRPC
     from station import serve
 
-    binary = Path("/traces/bin/i4-gpu-daemon-sm120")
+    binary = Path("bundled-daemon")
+    if not binary.is_file():
+        binary = Path("/traces/bin/i4-gpu-daemon-sm120")
     shutil.copyfile(binary, "daemon")
     os.chmod("daemon", 0o700)
     check(digest(Path("daemon")) == engine_sha(), "engine mismatch")
@@ -185,17 +187,22 @@ def run():
         "8",
     ]
     recorder = None
-    cfg = Path("observability.json")
-    if cfg.is_file():
+    cfg = json.loads(Path("observability.json").read_bytes())
+    mode = cfg["mode"]
+    check(mode in ("full", "window", "routes"), "missing recording mode")
+    if mode != "routes":
+        import qualify
+
         from observability import Recorder
 
-        recorder = Recorder(json.loads(cfg.read_bytes()), engine_sha())
+        report["qualification"] = qualify.compare(Path("daemon"), Path("model.gguf"))
+        recorder = Recorder(cfg, engine_sha())
         cmd.append("--observe")
         report["observation_run"] = recorder.run
-    # Use the same graph settings as the unfused qualification probe.
-    if recorder or os.environ.get("OUTPOST_LIVE") == "1" or engine_sha() != ENGINE_SHA:
-        os.environ.update(GGML_CUDA_DISABLE_FUSION="1", GGML_CUDA_DISABLE_GRAPHS="1")
+        report["observation_roots"] = [str(p) for p in recorder.roots]
         report["cuda_execution"] = "unfused-no-graphs"
+    if mode == "full":
+        os.environ["OUTPOST_FULL_CAPTURE"] = "1"
     with open("engine.log", "w") as log:
         proc = subprocess.Popen(
             cmd,
@@ -204,7 +211,11 @@ def run():
             stderr=log,
             text=True,
             bufsize=1,
-            env=dict(os.environ, CUDA_VISIBLE_DEVICES="0", OUTPOST_LIVE="1"),
+            env=dict(
+                os.environ,
+                CUDA_VISIBLE_DEVICES="0",
+                OUTPOST_LIVE="1" if recorder else "0",
+            ),
         )
         try:
 
@@ -230,7 +241,8 @@ def run():
             )
             if recorder:
                 check(
-                    banner.get("observation") == 1, "daemon lacks observation support"
+                    banner.get("observation") == 1 and banner.get("live") == 1,
+                    "daemon lacks full observation support",
                 )
             loaded = device()
             placement = audit(
@@ -248,6 +260,7 @@ def run():
             print("Model ready", placement, flush=True)
             live = banner.get("live") == 1
             report["observation_mode"] = "live" if live else "routes only"
+            report["capture_mode"] = mode
             report["vector_archive"] = bool(recorder)
             traced = TracedRPC(rpc, report["engine_sha"], recorder, live=live)
             report["expert_routing"] = "top6-43x6-v1"

@@ -2,7 +2,7 @@
 
 **Deploy an open-weight agent on one GPU. Follow a tool call from the model’s expert selections to the file it produced and the test it passed or failed.**
 
-Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on a single rented GPU. We ran four concurrent chats on a **96 GB RTX PRO 6000 Blackwell** and traced BFCL sessions one at a time on an **80 GB H100**. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves the evidence after each generation so you can inspect the run after the rental ends.
+Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on a single rented GPU. We ran four concurrent chats on a **96 GB RTX PRO 6000 Blackwell** and traced BFCL sessions one at a time on an **80 GB H100**. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves tool events and routing packets. Keep a private checkpoint of the worker to inspect its full numerical archive after release.
 
 **[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Which model files Outpost loads](SETUP.md#model-files)
 
@@ -21,7 +21,7 @@ Outpost is the agent deployment platform for [Substrate](https://github.com/Harl
 
 The map follows a recorded Pi routing decision into the [handwritten assembly](https://github.com/HarleyCoops/Substrate/blob/d7404936387b4a117105084a2ae115309c1236fc/08-intellect4-pi5/engine/kernels_iq.S#L80-L118). Two `sdot` instructions accumulate 32 products and `addv` sums the four lanes. On Blackwell, [CUDA kernels](cuda/README.md) perform the model calculations. Outpost records which experts ran and links those selections to tool calls. The route packets alone cannot tell us what happened inside every expert.
 
-**Experiment in preparation** · [Do repeated tool calls converge on the same residual direction?](OBSERVATIONS.md) On a worker with the updated daemon, run `./outpost watch --layer 42` in one terminal and `./outpost gsm8k --count 3` in another. The live observer follows every task. Only the optional 25 TB vector archive needs the three extra private volumes. Blackwell parity and overhead still need measurement.
+**Full capture is the default.** Watch a tool call with `./outpost watch --layer 42` while `./outpost gsm8k --count 5` runs in a second terminal. Outpost links the call to its result, token log probabilities, router scores and mixture weights. For each prediction it also keeps the six routed experts’ and shared expert’s gate, up, SwiGLU, down and weighted vectors at all 43 layers. [What gets recorded and how to keep it](OBSERVATIONS.md#full-capture-on-the-worker)
 
 **Why the calibration matters here.** The GPU and Pi use the same quantized weights. To tell which compression errors would matter most, we required input statistics for the gate, up and down matrices of every routed expert. The first six passes missed 14. Cree dictionary Q&A filled four gaps, a Dakota lexicon filled one and a nine-day-old Math-To-Manim script about hypergraph edge coloring filled one more. A mixed corpus covered the last eight. [See the 11,008-expert audit](https://github.com/HarleyCoops/Substrate/blob/main/INTELLECT4-NOTES.md#which-experts-did-the-probes-reach).
 
@@ -53,7 +53,8 @@ New Outpost launches enable the CUDA route recorder before the first request. Ev
 
 | Where to look | What you can inspect |
 | --- | --- |
-| Private controller archive | The actual prompt and response, tool arguments and outputs, token sequence, expert IDs and available router scores |
+| Private controller archive | Prompt and response, tool arguments and results, tokens and routing packets |
+| Private worker archive | Raw and transformed router scores, mixture weights, token log probabilities, full vocabulary logits, expert activations, FFN output and residual vectors |
 | Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
 | Personal Prime Traces workspace | Redacted call timeline and errors, plus the same packet bytes and Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
 
@@ -196,7 +197,7 @@ Use distinct session names in separate terminals. Four host threads can run Prim
 ./outpost chat drafts
 ```
 
-Each generation step waits up to 120 ms for other ready prompts, then sends one `generate` or `generate_concurrent` request to the CUDA daemon. A batch finishes as a group. A long generation can still delay a short one, and a single chat has no guaranteed speedup. `./outpost status` shows `slots`, `active`, `queued`, `batches` and `largest_batch`. Concurrent responses carry a common `batch_id` and `batch_ms` with distinct `seq_id` values. The elapsed time applies to the full batch.
+Each generation step waits up to 120 ms for other ready prompts. Full capture serializes concurrent sequences because this daemon has one raw-vector window per request. Other modes can batch sequences with `generate_concurrent`. A batch finishes as a group. A long generation can still delay a short one, and a single chat has no guaranteed speedup. `./outpost status` shows `slots`, `active`, `queued`, `batches` and `largest_batch`. Concurrent responses carry a common `batch_id` and `batch_ms` with distinct `seq_id` values. The elapsed time applies to the full batch.
 
 On 30 December 2026, four simultaneous arithmetic chats on one RTX PRO 6000 Blackwell each called the Prime Agent Python kernel once. Two batches of four sequences completed in about 28 seconds total from CLI launch. All four responses returned their own label and the correct product. GPU memory at model load was 69,719 MiB for four slots and 67,135 MiB for one. These measurements describe one run. We did not benchmark the same workload sequentially.
 
@@ -217,7 +218,7 @@ The profile permits the configured public repository and reviewed anonymous read
 
 [Prime Traces support](RECORDING.md#prime-traces) links each observation to the private Hugging Face revision. Outpost preserves selected expert IDs in a Verifiers v1 JSONL extension so the same packet can be inspected from either service. Enable it once with `"prime_traces": true` in the controller profile.
 
-[Expert tracing starts with inference](RECORDING.md#live-interpretability). Every forwarded position records six expert IDs at each of 43 layers. Inspect a failed call by ID to see which routes predicted each token of its arguments and what the model saw next. Short requests can also record router selection scores when the daemon supplies them. The daemon flushes at the end of each generation.
+[Expert tracing starts with inference](RECORDING.md#live-interpretability). The private numerical archive uses the worker disk by default. Preserve a private filesystem checkpoint before releasing the worker, or use dedicated observation volumes. The event collector synchronizes compact tool and routing records independently. A zero in the legacy `score_positions` field counts separate score files. See `observation-status.json` for full capture coverage.
 
 Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
 

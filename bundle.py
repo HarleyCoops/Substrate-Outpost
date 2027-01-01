@@ -3,15 +3,27 @@
 import hashlib
 import io
 import json
+import os
 import struct
 import tarfile
 import zipfile
 from pathlib import Path
 
-from common import BIND, GGUF, SIZE, check, digest
+import observability
+from common import (
+    BIND,
+    ENGINE_SHA,
+    GGUF,
+    LEGACY_ENGINE_SHA,
+    SIZE,
+    check,
+    digest,
+    engine_sha,
+)
 from harness import X64
 
 ROOT = Path(__file__).resolve().parent
+LOCAL_DAEMON = Path.home() / ".local/share/substrate-outpost/bin/i4-gpu-daemon-sm120"
 WORKER_FILES = (
     "common.py",
     "harness.py",
@@ -20,6 +32,7 @@ WORKER_FILES = (
     "engine.py",
     "routing.py",
     "observability.py",
+    "observe.py",
     "watch.py",
     "route_dataset.py",
     "lease_capture.py",
@@ -114,6 +127,31 @@ def prime_runtime(add, folder):
             add(base + str(path), p.read_bytes())
 
 
+def recording_files(add, profile):
+    cfg = observability.config(profile)
+    pin = engine_sha()
+    if cfg:
+        check(
+            pin != LEGACY_ENGINE_SHA,
+            "routes-only daemon, build cuda/ with --observe support",
+        )
+        add("qualify.py", (ROOT / "cuda/qualify.py").read_bytes())
+    binary = os.environ.get("OUTPOST_DAEMON") or profile.get("daemon")
+    if not binary and pin == ENGINE_SHA and LOCAL_DAEMON.is_file():
+        binary = LOCAL_DAEMON
+    if binary:
+        data = Path(binary).expanduser().read_bytes()
+        check(hashlib.sha256(data).hexdigest() == pin, "local daemon pin mismatch")
+        add("bundled-daemon", data, True)
+    elif cfg:
+        check(
+            "OUTPOST_ENGINE_SHA256" in os.environ,
+            "set daemon in your profile or OUTPOST_DAEMON to the instrumented binary, "
+            "or set OUTPOST_ENGINE_SHA256 for a verified instrumented engine volume",
+        )
+    add("observability.json", json.dumps(cfg or {"mode": "routes"}).encode())
+
+
 def pack(out, profile):
     path = out / "box.tgz"
     with tarfile.open(path, "w:gz", compresslevel=3) as target:
@@ -127,8 +165,7 @@ def pack(out, profile):
             entry.size = len(data)
             target.addfile(entry, io.BytesIO(data))
 
-        if "observability" in profile:
-            add("observability.json", json.dumps(profile["observability"]).encode())
+        recording_files(add, profile)
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
         add(

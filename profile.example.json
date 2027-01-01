@@ -1,6 +1,8 @@
 {
   "weights": "YOUR_PRIVATE_WEIGHTS_VOLUME",
   "engine": "YOUR_PRIVATE_ENGINE_VOLUME",
+  "daemon": "/absolute/path/to/i4-gpu-daemon-sm120",
+  "observability": {"mode": "full", "disk_gib": 512},
   "owner": "YOUR_PRIME_NAMESPACE",
   "store": "/absolute/path/to/intellect-4-i4-iq1s-q8.store",
   "tokenizer": "/absolute/path/to/tokenizer.json",

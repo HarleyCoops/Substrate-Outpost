@@ -20,8 +20,8 @@ from prime_sandboxes import (
     CreateSandboxRequest,
     SandboxClient,
     SandboxError,
-    SandboxNotRunningError,
     SandboxFileNotFoundError,
+    SandboxNotRunningError,
 )
 from prime_sandboxes.models import VolumeMount
 
@@ -76,7 +76,7 @@ def request(profile):
     cfg = observability.config(profile)
     writable = (
         []
-        if not cfg
+        if not cfg or "volumes" not in cfg
         else [
             VolumeMount(name=n, mount_path=str(path), read_only=False)
             for n, path in zip(cfg["volumes"], observability.MOUNTS, strict=True)
@@ -87,7 +87,7 @@ def request(profile):
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
-        disk_size_gb=110,
+        disk_size_gb=(cfg or {}).get("disk_gib", 110),
         gpu_type="RTX_PRO_6000",
         gpu_count=1,
         spot=True,
@@ -344,7 +344,7 @@ def exchange(client, sid, root, job, source=None, *, interactive=False):
     save(folder / "request.json", job)
     client.upload_file(sid, prefix + ".in", str(folder / "request.json"), timeout=40)
     command(client, sid, f"cd {REMOTE} && mv {prefix}.in {prefix}.request")
-    end = time.monotonic() + 780
+    end = time.monotonic() + 3780
     while time.monotonic() < end:
         result = command(
             client, sid, f"if test -f {prefix}.result; then printf done;fi"
@@ -427,6 +427,21 @@ def supervise(client, settings, paid):
             )
         recorder_cmd = lease_recorder.settings(settings)
         req = request(settings)
+        cfg = observability.config(settings)
+        print(
+            "Observation mode:",
+            cfg["mode"] if cfg else "routes",
+            "worker disk GiB:",
+            req.disk_size_gb,
+            "daemon:",
+            pin,
+            flush=True,
+        )
+        if cfg and "volumes" not in cfg:
+            print(
+                "Private vectors use the worker disk. Checkpoint before release to retain them.",
+                flush=True,
+            )
         observation_volumes.validate(client, req, settings["owner"])
         disks = [m.name for m in req.volumes if not m.read_only]
         out = Path(tempfile.mkdtemp(dir=STATE, prefix="lease-" if paid else "check-"))
@@ -553,7 +568,9 @@ def main():
         print("No recorded Outpost.")
         return
     root, sid = active()
-    worker = json.loads((root / "lease.json").read_bytes()).get("worker", DEFAULT_WORKER)
+    worker = json.loads((root / "lease.json").read_bytes()).get(
+        "worker", DEFAULT_WORKER
+    )
     if args.cmd == "status":
         print("Collector", json.dumps(lease_recorder.status(root)))
         if (root / "volume-checkpoints.json").is_file():

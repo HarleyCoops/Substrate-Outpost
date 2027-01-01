@@ -1,5 +1,9 @@
 # Release notes
 
+## 2027-01-01 · Full capture by default
+
+The standard worker records router weights, prediction probabilities, expert activations and residuals on its own disk. The default disk is 512 GiB. Preserve the private numerical files before release. See [capture modes and retention](OBSERVATIONS.md#full-capture-on-the-worker).
+
 ## 2027-01-01 · Quantized GGUF identity
 
 Setup now names the exact INTELLECT-4 file Outpost loads: `intellect-4-i4-iq1s-q8.gguf`, with its byte size and SHA-256. The public SUBI4ST store remains the controller manifest. The BF16 GGUF archive remains the calibration source. [Model files](SETUP.md#model-files)

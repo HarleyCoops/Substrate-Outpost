@@ -11,7 +11,9 @@ GGUF = "intellect-4-i4-iq1s-q8.gguf"
 SIZE = 67893579968
 SHA = "7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6"
 BIND = "fc68abb446c6cf3edac2a352f2413b09587bcc1278331ae37d43b45df6ead56a"
-ENGINE_SHA = "b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f"
+LEGACY_ENGINE_SHA = "b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f"
+# SM120 binary qualified with --observe, including the derived-view fix.
+ENGINE_SHA = "f71186bb1f9b327f9767c71288417a2a547eed9434f20f5476347074bfca805f"
 
 
 def check(condition, message):

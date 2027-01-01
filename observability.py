@@ -1,6 +1,8 @@
-"""Private, volume-backed INTELLECT-4 diagnostics. No Prime credentials on the GPU."""
+"""Private INTELLECT-4 diagnostics on worker storage or dedicated volumes."""
 
 import ctypes as c
+import json
+import math
 import re
 import secrets
 import shutil
@@ -17,13 +19,27 @@ MOUNTS = [Path(f"/observations{i}") for i in range(3)]
 
 
 def config(profile):
-    if "observability" not in profile:
-        return None
-    cfg = profile["observability"]
+    cfg = profile.get("observability", {})
     check(
-        isinstance(cfg, dict) and cfg.keys() <= {"volumes", "window", "repeat_layer"},
+        isinstance(cfg, dict)
+        and cfg.keys() <= {"mode", "volumes", "window", "repeat_layer", "disk_gib"},
         "invalid observability config",
     )
+    # Existing profiles with explicit capture windows keep their original semantics.
+    targeted = "window" in cfg or "repeat_layer" in cfg
+    mode = cfg.get("mode", "window" if targeted else "full")
+    check(mode in ("full", "window", "routes"), "unknown observation mode")
+    if mode == "routes":
+        check(len(cfg) == 1, "routes mode cannot take archive options")
+        return None
+    check(not targeted or mode == "window", "full mode records all predictions")
+    cfg = dict(cfg, mode=mode)
+    if "volumes" not in cfg:
+        check(mode == "full", "window mode requires observation volumes")
+        size = cfg.get("disk_gib", 512)
+        check(type(size) is int and 192 <= size <= 1024, "disk_gib must be 192..1024")
+        return dict(cfg, disk_gib=size)
+    check("disk_gib" not in cfg, "choose worker disk or observation volumes")
     names = cfg.get("volumes")
     check(
         isinstance(names, list)
@@ -130,8 +146,58 @@ def hardware(before, after, n):
     }
 
 
+def check_frames(path, slot, start, end, tokens):
+    """One full capture per sequence. Read headers and predictions without copying vectors."""
+    from observe import frames
+
+    first = end - len(tokens)
+    check(start <= first < end, "invalid prediction interval")
+    # Four bits per layer for statistics, FFN, residual and raw activations.
+    seen = [0] * (end - start)
+    kinds = {1: 0, 5: 1, 6: 2, 3: 3}
+    prompt_mask = (1 << (43 * 3)) - 1
+    full_mask = (1 << (43 * 4 + 2)) - 1
+
+    def select(kind, s, pos, layer):
+        check(s == slot and start <= pos < end, "foreign observation frame")
+        if kind in kinds:
+            bit = 1 << (43 * kinds[kind] + layer)
+        else:
+            bit = 1 << (43 * 4 + int(kind == 4))
+        check(not (seen[pos - start] & bit), "duplicate observation frame")
+        seen[pos - start] |= bit
+        return kind == 2
+
+    for _, _, pos, _, raw in frames(path, select):
+        row = json.loads(raw)
+        check(
+            pos >= first
+            and row["selected"] == tokens[pos - first]
+            and math.isfinite(row["logp"])
+            and row["logp"] <= 0,
+            "misaligned prediction",
+        )
+    check(
+        all(
+            bits == (prompt_mask if p < first else full_mask)
+            for p, bits in enumerate(seen, start)
+        ),
+        "incomplete full observation frames",
+    )
+    return {
+        "layers": (end - start) * 43,
+        "predictions": len(tokens),
+        "vector_layers": len(tokens) * 43,
+        "vocabulary_rows": len(tokens),
+    }
+
+
 class Recorder:
+    full = False
+    target = TARGET
+
     def __init__(self, cfg, engine):
+        self.full = cfg.get("mode") == "full"
         self.engine = engine
         self.default_window = cfg.get("window", {})
         self.repeat_layer = cfg.get("repeat_layer")
@@ -140,6 +206,18 @@ class Recorder:
         self.used = 0
         self.completed = 0
         self.skipped = 0
+        self.coverage = {}
+        if self.full and "volumes" not in cfg:
+            scratch = Path("private-observations")
+            scratch.mkdir(mode=0o700, exist_ok=True)
+            check(not scratch.is_symlink(), "unsafe observation root")
+            root = scratch / self.run
+            root.mkdir(mode=0o700)
+            self.roots = [root]
+            self.target = shutil.disk_usage(root).free - RESERVE
+            check(self.target > 0, "insufficient observation storage")
+            self.status("")
+            return
         self.roots = []
         check(
             all(p.is_mount() and not p.is_symlink() for p in MOUNTS)
@@ -163,8 +241,10 @@ class Recorder:
                 {
                     "run": self.run,
                     "bytes": self.used,
-                    "target": TARGET,
+                    "target": self.target,
+                    "mode": "full" if self.full else "window",
                     "completed": self.completed,
+                    "coverage": getattr(self, "coverage", {}),
                     "skipped": self.skipped,
                     "error": error,
                 },
@@ -185,7 +265,20 @@ class Recorder:
             free, root = max(
                 (shutil.disk_usage(r).free - RESERVE, r) for r in self.roots
             )
-            budget = min(free, TARGET - self.used)
+            budget = min(free, self.target - self.used)
+            if self.full:
+                (s,) = sessions
+                cap = s["max_new_tokens"]
+                positions = len(s["prompt_tokens"]) + cap - 1
+                # Upper bounds include headers, the output logits and stats.
+                need = positions * 3_800_000 + cap * 26_300_000 + 16 * 1024**2
+                if self.skipped or budget < need:
+                    self.skip(
+                        "full capture blocked, insufficient space or prior failure"
+                    )
+                    raise ValueError(
+                        "full capture blocked, inspect observation-status.json"
+                    )
             if budget < 16 * 1024**2:
                 self.skip("quota or reserve")
                 return None
@@ -193,6 +286,15 @@ class Recorder:
             repeated = repeat_window(sessions, self.repeat_layer)
             self.window = repeated or self.default_window
             self.trigger = "repeat" if repeated else "fixed" if self.window else None
+            if self.full:
+                first = s["pos_start"] + len(s["prompt_tokens"]) - 1
+                self.window = {
+                    "slot": s["seq_id"],
+                    "start": first,
+                    "stop": first + cap,
+                    "layer": -1,
+                }
+                self.trigger = "all-predictions"
             self.before = self.device.sample()
             return {
                 "path": str(self.path),
@@ -202,6 +304,8 @@ class Recorder:
             }
         except OSError as exc:
             self.skip(type(exc).__name__)
+            if self.full:
+                raise
 
     def finish(self, result, after, raw, rows, intervals, engine_data):
         try:
@@ -254,13 +358,26 @@ class Recorder:
                     for a, b in [intervals[s]]
                 ],
             }
+            if self.full:
+                (session,) = data["sessions"]
+                data["coverage"] = check_frames(
+                    self.path,
+                    session["slot"],
+                    session["start"],
+                    session["end"],
+                    rows[0]["generated_tokens"],
+                )
             # Keep the route IDs in the same checkpoint as their numerical data.
             routes = self.path.with_suffix(".routes")
             routes.write_bytes(raw)
             data["routes_sha256"] = digest(routes)
             self.path.replace(self.path.with_suffix(".obs"))
             save(self.path.with_suffix(".json"), data)  # commit marker written last
+            for k, v in data.get("coverage", {}).items():
+                self.coverage[k] = self.coverage.get(k, 0) + v
             self.completed += 1
             self.status("")
-        except (OSError, ValueError, KeyError) as exc:
-            self.skip(result.get("error") or type(exc).__name__)
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            self.skip(result.get("error") or str(exc)[:140])
+            if self.full:
+                raise
