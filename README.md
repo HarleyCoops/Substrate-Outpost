@@ -1,12 +1,33 @@
 # Substrate Outpost
 
-**Each Outpost runs the quantized 284B-parameter INTELLECT-4 on one 96 GB Blackwell. Four chats share one copy of the weights. When a tool call fails, inspect which experts predicted its tokens.**
+**Deploy an open-weight agent on one GPU. Follow a tool call from the model’s expert selections to the file it produced and the test it passed or failed.**
 
-[Run evidence](#what-did-the-agent-actually-produce) · [Expert tracing](#from-tool-calls-to-expert-routes) · [Build the CUDA daemon](cuda/) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
+Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented **96 GB RTX PRO 6000 Blackwell**. Four chats can share one resident copy of the model. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves the evidence after each generation so you can inspect the run after the rental ends.
+
+**[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Get the Pi weight store on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store)
+
+## How Outpost and Substrate fit together
+
+| What to compare | [Substrate](https://github.com/HarleyCoops/Substrate) | Outpost |
+| --- | --- | --- |
+| What you can inspect | The calculation inside a selected expert | The actions an agent took while solving a task |
+| Tested hardware | Raspberry Pi 5, 16 GB RAM and NVMe | One Blackwell GPU with 96 GB VRAM |
+| Weight layout | A page-aligned SUBI4ST store for on-demand reads | The corresponding quantized GGUF loaded on the GPU |
+| Example | [Follow an ARM64 dot product](https://github.com/HarleyCoops/Substrate#inside-expert-140) | [Match tool calls to tests](#can-we-trace-a-tool-call-all-the-way-to-its-test-result) |
+
+[**Open expert 140 in JSON Crack**](https://jsoncrack.com/editor?json=https://raw.githubusercontent.com/HarleyCoops/Substrate/main/kit/expert-140.json) · [Graph data](https://github.com/HarleyCoops/Substrate/blob/main/kit/expert-140.json) · [GPU graph hooks](cuda/patch_llama_gpu.py)
+
+The map follows a recorded Pi routing decision into the [handwritten assembly](https://github.com/HarleyCoops/Substrate/blob/d7404936387b4a117105084a2ae115309c1236fc/08-intellect4-pi5/engine/kernels_iq.S#L80-L118). Two `sdot` instructions accumulate 32 products and `addv` sums the four lanes. On Blackwell, [CUDA kernels](cuda/README.md) perform the model calculations. Outpost records which experts ran and links those selections to tool calls. The route packets alone cannot tell us what happened inside every expert.
+
+**Why the calibration matters here.** The GPU and Pi use the same quantized weights. To tell which compression errors would matter most, we required input statistics for the gate, up and down matrices of every routed expert. The first six passes missed 14. Cree dictionary Q&A filled four gaps, a Dakota lexicon filled one and a nine-day-old Math-To-Manim script about hypergraph edge coloring filled one more. A mixed corpus covered the last eight. [See the 11,008-expert audit](https://github.com/HarleyCoops/Substrate/blob/main/INTELLECT4-NOTES.md#which-experts-did-the-probes-reach).
+
+**Beyond Prime Agent and INTELLECT-4.** We want to let users choose the harness and the model independently. Adapters for Hermes, Pi, OMP or Codex would need to preserve session IDs, tool calls, results and their links to model generations. Another mixture-of-experts model would need a compatible inference backend, a description of its routing rules and a reference run to verify the trace. These ports are future work.
+
+[Run evidence](#what-did-the-agent-actually-produce) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
 
 ## Can we trace a tool call all the way to its test result?
 
-In the [first seven MBPP validation tasks](https://github.com/HarleyCoops/Substrate-Outpost/blob/yolo-native-harness/MBPP.md), INTELLECT-4 wrote Python that passed all 21 assertions on its first submissions. We matched all 20 tool calls and results to expert routing and recorded 87,548 forward positions. This pilot covers the recording path. Measuring self-repair requires failures.
+In the [first seven MBPP validation tasks](https://github.com/HarleyCoops/Substrate-Outpost/blob/0b5307c10cf6ab063006f0f3f018275ac30248e5/MBPP.md), INTELLECT-4 wrote Python that passed all 21 assertions on its first submissions. We matched all 20 tool calls and results to expert routing and recorded 87,548 forward positions. This pilot covers the recording path. Measuring self-repair requires failures.
 
 ## What did the agent actually produce?
 
@@ -88,6 +109,8 @@ In one test, four chats each asked Python to multiply a different pair of number
 ### Where the weights come from
 
 [Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/Q8 GGUF** on Blackwell. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+
+The [public SUBI4ST release](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) contains the packed Pi store. For Outpost, [supply the quantized GGUF separately](SETUP.md). The [BF16 GGUF on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) contains the source weights used for calibration.
 
 The original worker reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. [Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
 
