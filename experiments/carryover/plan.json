@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "dataset": "GSM8K test",
+  "reference": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
+  "memory": "The Python tool accepts exactly one print(...) expression per call. Use separate calls for separate checks.",
+  "order": [
+    [5, "rule"], [5, "base"],
+    [6, "base"], [6, "rule"],
+    [3, "base"], [3, "rule"],
+    [7, "rule"], [7, "base"]
+  ]
+}
