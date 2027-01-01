@@ -38,6 +38,8 @@ That calculation used saved vectors. The running model stayed unchanged. The ret
 
 **Try the same questions** on a [running worker](#operator-quick-start) with `./outpost gsm8k --offset 0 --count 5`. The [runner](gsm8k.py) verifies the test split and writes private grades after each question. Allow for [storage and checkpoint costs](OBSERVATIONS.md#full-capture-on-the-worker). Output length and retries affect the archive size.
 
+**Can the next session avoid the rejection?** Our [paired experiment](experiments/carryover/) gives four questions to eight fresh sessions. For each question we compare the standard prompt with one that includes the tool rule from the previous failure. We count a skipped tool separately from an accepted first call and grade the final answers in both conditions.
+
 ## BFCL v3 pilot: what happens when a tool call fails?
 
 The simulated filesystem returned six errors. Four came from `cd`. In three of those cases, INTELLECT-4 immediately retried `cd` with different arguments. In the other, it used `find`. Outpost recorded which experts ran when the model chose each action and how the next prediction changed after feedback.
