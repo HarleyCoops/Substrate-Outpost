@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -13,9 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import SHA, check, digest
 from observe import frames, layer_stats
 from routing import PACKET
+from watch import FRAME
 
 
-def probe(daemon, model, root, enabled):
+def probe(daemon, model, root, enabled, archive=False):
     cmd = [str(daemon.resolve()), "-m", str(model), "--no-mmap", "--kv-type", "f32"]
     if enabled:
         cmd.append("--observe")
@@ -24,7 +26,11 @@ def probe(daemon, model, root, enabled):
     times = []
     samples = []
     with subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "OUTPOST_LIVE": "0"},
     ) as proc:
 
         def rpc(**request):
@@ -58,10 +64,15 @@ def probe(daemon, model, root, enabled):
             if enabled:
                 q["observation"] = {
                     "path": str(obs),
+                    "live": str(root),
+                    "batch": "b" * 32,
                     "bytes": 1 << 30,
                     "reserve": 1 << 30,
                     "window": {"slot": 0, "start": 4, "stop": 5, "layer": 42},
                 }
+                if not archive:
+                    q["observation"] = {"live": str(root), "batch": "b" * 32}
+                    q["scores_out"] = str(root / "scores.bin")
             for trial in range(4):
                 start = time.monotonic()
                 r = rpc(**q)
@@ -85,9 +96,24 @@ def probe(daemon, model, root, enabled):
                     check(
                         not status["error"]
                         and status["layers"] == [36] * 43
-                        and status["bytes"] == obs.stat().st_size,
+                        and status["predictions"] == 20
+                        and status["bytes"] == (obs.stat().st_size if archive else 0),
                         str(status),
                     )
+                    for (s, p), ids in rows.items():
+                        batch, seq, pos, live_ids, *_ = FRAME.unpack(
+                            (root / f"{s}-{p}.frame").read_bytes()
+                        )
+                        check(
+                            (batch, seq, pos, live_ids) == (b"b" * 32, s, p, ids),
+                            "live route mismatch",
+                        )
+                    if not archive:
+                        check(
+                            (root / "scores.bin").stat().st_size == 36 * 40 * 256 * 4,
+                            "score count",
+                        )
+                        continue
                     expected = {
                         (kind, s, p, l)
                         for s, p in rows
@@ -132,11 +158,14 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         ref, a = probe(args.daemon, args.model, Path(tmp), False)
         observed, b = probe(args.daemon, args.model, Path(tmp), True)
+        archived, c = probe(args.daemon, args.model, Path(tmp), True, True)
         result = {
+            "archive_s": c,
+            "archive_ratio": c / a,
             "engine": digest(args.daemon),
             "model": SHA,
-            "tokens_equal": all(x[1] == ref[0][1] for x in ref + observed),
-            "routes_equal": all(x[0] == ref[0][0] for x in ref + observed),
+            "tokens_equal": all(x[1] == ref[0][1] for x in ref + observed + archived),
+            "routes_equal": all(x[0] == ref[0][0] for x in ref + observed + archived),
             "baseline_s": a,
             "observed_s": b,
             "elapsed_ratio": b / a,

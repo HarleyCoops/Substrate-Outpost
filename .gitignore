@@ -33,3 +33,5 @@ private-observations/
 !profile.observations.example.json
 *.obs
 *.routes
+
+telemetry/

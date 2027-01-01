@@ -10,6 +10,12 @@ extern "C" bool substrate_i4_trace_key(size_t i, int32_t *slot, int32_t *pos) {
     return i == 0;
 }
 
+extern "C" bool substrate_i4_trace_peek(size_t first, size_t count, uint8_t *ids) {
+    for (int i = 0; i < 258; ++i)
+        ids[i] = i % 6;
+    return first == 0 && count == 1;
+}
+
 int main(int argc, char **argv) {
     require(argc == 2, "use a temporary output path");
     float x[] = {-4, 0, 3};
@@ -30,6 +36,9 @@ int main(int argc, char **argv) {
     o.token(0, 0, logits, 2, 0, 8192);
     require(!o.active && o.error == "observation quota", "quota stop");
     cfg["bytes"] = 10000000;
+    cfg["live"] = std::string(argv[1]) + ".live";
+    std::filesystem::create_directories(cfg.at("live").get<std::string>());
+    cfg["batch"] = std::string(32, 'a');
     cfg["window"] = {{"slot", 0}, {"start", 0}, {"stop", 1}, {"layer", 42}};
     o.start(cfg);
     o.stops[0] = {1};
@@ -52,6 +61,8 @@ int main(int argc, char **argv) {
         d["ffn_moe_probs_biased"][6] = 0;
         o.layer(l);
     }
+    o.forward("decode");
+    require(o.active && o.live.first == 1, "live capture");
     obs::Vec row(129280, 0);
     o.token(0, 0, row.data(), int(row.size()), 0, 8192);
     require(o.finish(1)["error"] == "", "synthetic capture failed");

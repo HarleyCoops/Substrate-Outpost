@@ -23,9 +23,11 @@ from prime_sandboxes import (
 )
 from prime_sandboxes.models import VolumeMount
 
+import gsm8k
 import lease_recorder
 import observability
 import observation_volumes
+import watch
 from bundle import pack
 from common import check, digest, engine_sha, save
 from outpost_tools import HOSTS
@@ -196,6 +198,12 @@ def cli(argv=None, *, live=False):
             "profile", choices=("off", TOOL_PROFILE)
         )
     subs.add_parser("status")
+    gsm8k.options(
+        subs.add_parser("gsm8k", help="grade a fresh agent session per test question")
+    )
+    watch.options(
+        subs.add_parser("watch", help="watch the resident model by slot and layer")
+    )
     for name in ("sync", "ask", "chat", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
         p.add_argument("session", type=label)
@@ -561,6 +569,23 @@ def main():
 
 def submit(client, sid, root, args):
     """Submit a session command to a checked lease and keep local receipts."""
+    if args.cmd == "gsm8k":
+        with (root / "submit.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            gsm8k.run(
+                args,
+                root,
+                lambda job: exchange(client, sid, root, job, interactive=True),
+            )
+        return
+    if args.cmd == "watch":
+
+        def fetch(slot, back):
+            cmd = f"cd {REMOTE} && ./pa/python/bin/python3.12 -SB watch.py --packet --slot {slot} --back {back}"
+            return json.loads(command(client, sid, cmd, timeout=20))
+
+        watch.watch(args, fetch)
+        return
     session = label(args.session)
     if args.cmd == "chat":
         from workspace_chat import chat

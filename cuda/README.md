@@ -2,7 +2,7 @@
 
 One Linux x86-64 process loads the INTELLECT-4 GGUF and accepts token IDs over stdin. It runs greedy decoding and can record the six expert IDs selected at each of 43 layers. The deployment target is a **96 GB NVIDIA RTX PRO 6000 Blackwell**, compute capability 12.0. This build emits SM120 machine code.
 
-The experimental [expert recorder](../OBSERVATIONS.md) adds the optional `--observe` flag. Rebuild, qualify on Blackwell and pin the new digest before using this mode.
+The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost sets `OUTPOST_LIVE=1` or a standalone caller passes `--observe`. The worker automatically requests a bounded live feed on supported binaries. Rebuild, qualify on Blackwell and pin the new digest before using this mode.
 
 ## What came from the deployment
 

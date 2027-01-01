@@ -49,6 +49,7 @@ void   substrate_i4_trace_reset_counters(void);
 void   substrate_i4_trace_get_stats(struct substrate_i4_trace_stats * out);
 size_t substrate_i4_trace_pending_count(void);
 bool substrate_i4_trace_key(size_t index, int32_t *seq, int32_t *pos);
+bool substrate_i4_trace_peek(size_t first, size_t count, uint8_t *ids);
 size_t substrate_i4_trace_drain(struct substrate_i4_route_record * out_records, size_t max_records);
 // Copies [n_positions, 40, 256] float32 learned-layer (L3..L42) selection scores for slots [0..n_positions-1].
 bool   substrate_i4_scores_copy(float * out_f32, size_t n_positions);
@@ -512,6 +513,26 @@ void substrate_i4_trace_get_stats(struct substrate_i4_trace_stats * out) {
 
 size_t substrate_i4_trace_pending_count(void) {
     return substrate_i4_gpu::tracer().pending_count();
+}
+
+// Read a synchronized forward without consuming the authoritative route packets.
+bool substrate_i4_trace_peek(size_t first, size_t count, uint8_t *ids) {
+    auto &tr = substrate_i4_gpu::tracer();
+    std::lock_guard<std::mutex> guard(tr.mu);
+    if (!tr.route_dev || !count || first >= tr.pending_meta.size() ||
+        count > tr.pending_meta.size()-first || tr.n_layers != 43 || tr.top_k != 6) return false;
+    // Counters reset on every RPC and the daemon bounds the RPC to one ring.
+    if (tr.pending_meta[first].slot != int64_t(first) ||
+        tr.pending_meta[first+count-1].slot != int64_t(first+count-1)) return false;
+    std::vector<float> host(count*43*6);
+    ggml_backend_tensor_get(tr.route_dev,host.data(),first*43*6*sizeof(float),host.size()*sizeof(float));
+    ++tr.d2h_batches;
+    tr.d2h_bytes+=host.size()*sizeof(float);
+    for (size_t i=0;i<host.size();++i) {
+        if (!(host[i]>=0 && host[i]<256) || float(uint8_t(host[i]))!=host[i]) return false;
+        ids[i]=uint8_t(host[i]);
+    }
+    return true;
 }
 
 bool substrate_i4_trace_key(size_t index, int32_t *seq, int32_t *pos) {

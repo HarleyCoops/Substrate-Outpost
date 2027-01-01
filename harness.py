@@ -601,7 +601,7 @@ def ask(t, generate, folder, prompt, profile=None):
             except (ValueError, RecursionError) as exc:
                 result = {"ok": False, "error": str(exc)[:240]}
             else:
-                link(stats, stream, "call", [(cid, output.index(128006), output.index(128007) + 1)])
+                link(stats, stream, "call", [(cid, output.index(128006), output.index(128007) + 1)], tool=name)
                 calls.append((cid, args, name))
                 actions.append({"name": name, "arguments": value, "id": cid})
                 send(

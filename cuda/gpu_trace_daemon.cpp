@@ -37,6 +37,8 @@ struct Options {
     bool mmap = true, observe = false;
 
     Options(int argc, char **argv) {
+        const char *live = std::getenv("OUTPOST_LIVE");
+        observe = live && std::string(live) == "1";
         for (int i = 1; i < argc; ++i) {
             std::string key = argv[i];
             if (key == "--observe") {
@@ -193,10 +195,11 @@ class Engine {
         return idx;
     }
 
-    void forward() {
+    void forward(const char *phase) {
         require(llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
                 "llama_process failed");
         llama_synchronize(ctx.get());
+        observer.forward(phase);
     }
 
     llama_token argmax(int idx, const Session &s, int pos) {
@@ -243,7 +246,7 @@ class Engine {
         substrate_i4_scores_set_enabled(scores);
         substrate_i4_trace_reset_counters();
         if (q.contains("observation")) {
-            require(opt.observe && tracing && !scores, "observation needs --observe and route tracing");
+            require(opt.observe && tracing && (!scores || !q.at("observation").contains("path")), "observation needs --observe and route tracing");
             try {
                 observer.start(q.at("observation"));
                 for (const auto &s : sessions) {
@@ -264,7 +267,7 @@ class Engine {
                 llama_batch_ext_clear(batch.get());
                 for (size_t j = i; j < end; ++j)
                     add(s, s.prompt[j], all || j + 1 == s.prompt.size());
-                forward();
+                forward("prefill");
                 if (all)
                     for (size_t j = i; j < end; ++j)
                         predictions.push_back(argmax(int(j - i), s, s.start+int(j)));
@@ -285,7 +288,7 @@ class Engine {
                 active.push_back(&s);
             }
             if (active.empty()) break;
-            forward();
+            forward("decode");
             for (size_t i = 0; i < active.size(); ++i)
                 active[i]->sample(argmax(int(i), *active[i], active[i]->pos-1), vocab);
             intervals.push_back(ms(step));
@@ -393,7 +396,7 @@ class Engine {
 static int serve(const Options &opt) {
     const auto start = Clock::now();
     Engine engine(opt);
-    std::cout << json({{"status", "ready"}, {"observation", opt.observe ? 1 : 0}, {"load_ms", ms(start)}}) << std::endl;
+    std::cout << json({{"status", "ready"}, {"observation", opt.observe ? 1 : 0}, {"live", opt.observe ? 1 : 0}, {"load_ms", ms(start)}}) << std::endl;
     std::string line;
     while (std::getline(std::cin, line)) {
         try {

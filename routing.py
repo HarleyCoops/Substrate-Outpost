@@ -8,6 +8,7 @@ import struct
 import threading
 from pathlib import Path
 
+import watch
 from common import SHA, check
 
 PACKET = struct.Struct("<iiiiQ258s6x")
@@ -48,7 +49,10 @@ def append(record):
 class TracedRPC:
     """The batch thread is the sole owner of the daemon and its trace buffer."""
 
-    def __init__(self, rpc, engine, recorder=None):
+    def __init__(self, rpc, engine, recorder=None, *, live=None):
+        self.live = live
+        if live is not None:
+            watch.ROOT.mkdir(mode=0o700, exist_ok=True)
         self.recorder = recorder
         self.rpc = rpc
         self.engine = engine
@@ -96,14 +100,32 @@ class TracedRPC:
             capture = self.recorder.begin(batch, sessions)
             if capture:
                 request["observation"] = capture
+        states = {}
+        if self.live is not None:
+            for s in sessions:
+                slot = s["seq_id"]
+                start = s["pos_start"]
+                states[slot] = {
+                    "live": self.live,
+                    "batch": batch,
+                    "generation": secrets.token_hex(16),
+                    "start": start,
+                    "inputs": start + len(s["prompt_tokens"]),
+                    "status": "running",
+                }
+                watch.mark(slot, states[slot])
+        if self.live:
+            request.setdefault("observation", {}).update(
+                live=str(watch.ROOT), batch=batch
+            )
         if score_status == "captured":
             request["scores_out"] = str(score_file)
         try:
             request.update(trace_out=str(tmp), trace_format="bin")
             out = self.rpc(cmd=cmd, **request)
+            observation = out.pop("observation", {})
             if self.recorder and capture:
                 after = self.recorder.device.sample()
-                observation = out.pop("observation", {})
             stats = out["trace_stats"]
             check(
                 stats["enabled"]
@@ -153,7 +175,7 @@ class TracedRPC:
                     not start or (parent and parent[1] == start),
                     "missing cached route prefix",
                 )
-                gid = secrets.token_hex(16)
+                gid = states[slot]["generation"] if states else secrets.token_hex(16)
                 with (SPOOL / (gid + ".bin")).open("xb") as f:
                     f.write(data)
                 if scores[slot]:
@@ -182,18 +204,34 @@ class TracedRPC:
                 )
                 self.parents[slot] = (gid, end)
                 by_slot[slot]["route_id"] = gid
+                if states:
+                    info = states[slot]
+                    info.update(status="completed", end=end)
+                    if self.live:
+                        info["error"] = observation.get(
+                            "error", "missing observation receipt"
+                        )
+                    else:
+                        info["ids"] = list(
+                            PACKET.unpack_from(data, len(data) - PACKET.size)[-1]
+                        )
+                    watch.mark(slot, info)
             if self.recorder and capture:
                 self.recorder.finish(observation, after, raw, rows, intervals, out)
             return out
         finally:
+            for slot, info in states.items():
+                if info["status"] == "running":
+                    watch.mark(slot, info | {"status": "interrupted"})
             tmp.unlink(missing_ok=True)
             score_file.unlink(missing_ok=True)
 
 
-def link(stats, stream, kind, calls=(), previous=""):
+def link(stats, stream, kind, calls=(), previous="", tool=None):
     """Each frame contains [begin,end) offsets in the sampled output."""
     if not stats.get("route_id"):
         return
+    watch.event(stats.get("seq_id", 0), stats["route_id"], kind, tool)
     for call, begin, end in calls or [("", None, None)]:
         append(
             {

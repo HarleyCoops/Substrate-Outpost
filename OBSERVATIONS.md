@@ -2,9 +2,36 @@
 
 This experiment compares consecutive calls with identical tool names, arguments, recorded outcomes and emitted token IDs. For each aligned predictor position it compares selected expert sets across all 43 layers. It also compares the combined feed-forward output and four-stream residual after a chosen layer. A high residual cosine could reflect a large inherited residual, so inspect the feed-forward cosine, energy and cancellation together. Correlation alone cannot identify a causal expert.
 
-**Status** · The main controller supports this optional format for new launches. The current native MBPP worker has a separate launcher and binary. The historical route packets lack these vectors. Qualification on a Blackwell is pending. The launch duration on main remains five hours.
+**Status** · The live reader and numerical writer have passed offline fixture tests. Blackwell qualification is pending. Existing deployments and old traces are unchanged. The main controller's lease remains five hours.
 
-## Storage plan
+## Watch a worker during inference
+
+Observation belongs to the worker. All sessions, benchmark jobs and tool calls that use the resident daemon share the same measurement path. The live display needs no extra volume. Rebuild and [qualify the new daemon](#qualify-before-the-benchmark) first, install it in a private engine volume and pin its digest. A historical binary can only show the last completed routing packet. Check the worker's `observation_mode` and `vector_archive` fields before interpreting a run.
+
+From the controller of a running Outpost, open a terminal and leave the observer attached.
+
+```bash
+./outpost watch --slot 0 --layer 42
+```
+
+Use a second terminal to run the [GSM8K pilot](gsm8k.py). It uses the same agent queue as chat. It does not launch a GPU.
+
+```bash
+./outpost gsm8k --count 3
+```
+
+The controller verifies [OpenAI’s pinned test split](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/data). Each problem gets a fresh session and a prompt asking the agent to check arithmetic with Python. The model can answer without using a tool. The controller holds the reference solutions and checks only the last line for an integer, optionally prefixed by `####`. It records tool success, exact answer correctness, elapsed time and the generation IDs separately in the private `experiments/gsm-*/pilot.json` file. Use `--file test.jsonl` for offline operation. Use `--offset 3 --count 3` for the next three test rows. A small consecutive sample measures the setup and gives no estimate of full benchmark accuracy.
+
+For a connection from a second controller use `./outpost-live watch` or `./outpost-live gsm8k`. In an SSH session on a new main worker use `outpost watch`. The native harness port is on [native-live](https://github.com/HarleyCoops/Substrate-Outpost/tree/native-live).
+
+### Reading the live measurements
+
+* The worker keeps a private circular buffer of 256 forward positions per slot. A new generation starts a new view. With four slots the frames occupy at most 20 MiB plus filesystem overhead. Each synchronized forward publishes real positions. Polling shows samples, so fast tokens can pass between refreshes. Prefill updates at chunk boundaries.
+* The display shows six routed IDs per layer. Brightness tracks each weighted output's magnitude relative to the strongest routed expert in that layer. `H` marks hash routing and `L` learned routing. The selected layer expands to five stage energies for all six experts plus the shared expert, the largest absolute SwiGLU channel and its fraction of squared magnitude. The view includes the input, residuals, cancellation, rank gap and sampled prediction statistics when available.
+* `./outpost watch --slot 0 --layer 42 --back 1 --once` reads the preceding position. `--json --once` includes all layers, mixture weights, channel concentration and seven absolute-magnitude bins per SwiGLU vector. The bins are zero, (0,0.001), [0.001,0.01), [0.01,0.1), [0.1,1), [1,10) and [10,∞). The live view omits token content and tool arguments. Use the recorded events for complete tool results and the exact predictor span.
+* The live feed reads intermediate tensors back to the worker CPU. It measures selected stages rather than recording every multiply. Capture may slow the agent or change kernel fusion. A failed observation reports a gap. The normal routing recorder continues independently. To compare exact directions across generations, enable the archive below.
+
+## Storage plan for the optional vector archive
 
 Merge [this profile fragment](profile.observations.example.json) into a **copy** of your [normal launch profile](SETUP.md). The default profile continues to capture standard routes. The experiment uses three dedicated private writable disks alongside the two existing read-only volumes for the model and engine. The controller checks owner, privacy, nominal capacity and a new daemon pin before renting. After mounting, the worker checks distinct devices and free space before starting inference. The controller does not create or grow storage.
 
@@ -30,7 +57,7 @@ The sample profile stores raw layer 42 in slot 0 at absolute positions [0,16). I
 
 ## Qualify before the benchmark
 
-[Build the updated daemon](cuda/README.md) and run on a free 96 GB Blackwell with the pinned GGUF. The probe runs two processes sequentially, checks each slot's tokens and all selected IDs, and verifies row coverage and score consistency. It compares median generation RPC wall times after a warmup. Use the same disk type for the probe and production by setting TMPDIR. The probe needs no Prime credentials.
+[Build the updated daemon](cuda/README.md) and run on a free 96 GB Blackwell with the pinned GGUF. The probe runs baseline, live and live-plus-archive processes sequentially, checks each slot's tokens and all selected IDs, and verifies row coverage and score consistency. It compares median generation RPC wall times after a warmup. Use the same disk type for the probe and production by setting TMPDIR. The probe needs no Prime credentials.
 
 ```bash
 python3 cuda/qualify.py cuda/out/i4-gpu-daemon-sm120 "$MODEL"

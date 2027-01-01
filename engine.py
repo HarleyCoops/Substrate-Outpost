@@ -200,7 +200,7 @@ def run():
             stderr=log,
             text=True,
             bufsize=1,
-            env=dict(os.environ, CUDA_VISIBLE_DEVICES="0"),
+            env=dict(os.environ, CUDA_VISIBLE_DEVICES="0", OUTPOST_LIVE="1"),
         )
         try:
 
@@ -242,7 +242,10 @@ def run():
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
-            traced = TracedRPC(rpc, report["engine_sha"], recorder)
+            live = banner.get("live") == 1
+            report["observation_mode"] = "live" if live else "routes only"
+            report["vector_archive"] = bool(recorder)
+            traced = TracedRPC(rpc, report["engine_sha"], recorder, live=live)
             report["expert_routing"] = "top6-43x6-v1"
 
             with Batcher(traced) as generate:

@@ -20,6 +20,7 @@ WORKER_FILES = (
     "engine.py",
     "routing.py",
     "observability.py",
+    "watch.py",
     "route_dataset.py",
     "lease_capture.py",
     "batches.py",

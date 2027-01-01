@@ -147,7 +147,17 @@ def main():
     cmd.add_argument(
         "session", nargs="?", default="ssh", type=label, help="default: ssh"
     )
+    if (ROOT / "watch.py").is_file():
+        import watch
+
+        watch.options(
+            sub.add_parser("watch", help="inspect expert activity on this worker")
+        )
     args = parser.parse_args()
+    if not hasattr(args, "session"):
+        os.chdir(ROOT)
+        watch.watch(args)
+        return 0
     try:
         return chat(ROOT, args.session)
     except KeyboardInterrupt:

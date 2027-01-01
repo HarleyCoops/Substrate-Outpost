@@ -89,7 +89,113 @@ inline json prediction(const float *row, int n, int selected, const std::vector<
             {"stop_mass", stop / sum}};
 }
 
+// Positions are published only after llama_synchronize. The ring is private,
+// bounded and independent of the optional vector archive.
+struct Live {
+    static constexpr size_t width = 47 + 7 * 10; // summary plus seven channel distributions
+    using Frame = std::array<std::array<float, width>, L>;
+    std::vector<Frame> rows;
+    size_t first = 0;
+    std::string root, batch;
+    std::map<int, json> heads;
+
+    void start(const json &cfg) {
+        rows.clear();
+        heads.clear();
+        first = 0;
+        root = cfg.value("live", "");
+        batch = cfg.value("batch", "");
+        require(root.empty() || batch.size() == 32, "bad live batch ID");
+    }
+    void layer(size_t index, int l, const Vec &row, const std::array<int, 7> &peaks) {
+        if (root.empty())
+            return;
+        require(index >= first && index - first < 65536, "live position");
+        if (index - first >= rows.size())
+            rows.resize(index - first + 1);
+        auto &a = rows[index - first][l];
+        std::copy_n(row.data(), K, a.data());
+        size_t i = K;
+        size_t base = K + (l >= 3 ? 1025 : 0) + 2 + 13;
+        for (int expert = 0; expert <= K; ++expert)
+            for (int stage = 0; stage < 5; ++stage)
+                a[i++] = row.at(base + 66 * expert + 13 * stage);
+        a[i++] = row.at(row.size() - 6);        // FFN energy
+        a[i++] = row.at(row.size() - 3);        // residual before
+        a[i++] = row.at(row.size() - 2);        // residual after
+        a[i++] = row.at(row.size() - 8);        // negative cross terms
+        a[i++] = l >= 3 ? row.at(K + 1024) : 0; // rank margin
+        a[i++] = row.at(base - 13);             // FFN input energy
+        for (int j = 0; j <= K; ++j) {
+            size_t h = base + 66 * j + 2 * 13;
+            float energy = row.at(h), peak = row.at(h + 2);
+            a[i++] = float(peaks[j]);
+            a[i++] = energy ? peak * peak / energy : 0;
+            a[i++] = row.at(h + 3);
+            for (int bin = 0; bin < 7; ++bin)
+                a[i++] = row.at(h + 6 + bin);
+        }
+    }
+    void head(int slot) {
+        const std::string path = root + "/" + std::to_string(slot) + ".json";
+        std::ofstream out(path + ".tmp");
+        out << heads.at(slot);
+        out.close();
+        require(bool(out), "live header");
+        std::filesystem::rename(path + ".tmp", path);
+    }
+    void flush(const std::string &phase, const std::array<size_t, L> &counts) {
+        if (root.empty())
+            return;
+        const size_t n = rows.size();
+        require(n > 0, "no live positions");
+        for (auto count : counts)
+            require(count == first + n, "live layer coverage");
+        std::vector<uint8_t> ids(n * L * K);
+        require(substrate_i4_trace_peek(first, n, ids.data()), "live routes missing");
+        std::set<int> changed;
+        for (size_t j = 0; j < n; ++j) {
+            int slot, pos;
+            require(substrate_i4_trace_key(first + j, &slot, &pos), "live trace key");
+            auto path = root + "/" + std::to_string(slot) + "-" + std::to_string(pos % 256) + ".frame";
+            std::ofstream out(path + ".tmp", std::ios::binary | std::ios::trunc);
+            int32_t meta[] = {slot, pos};
+            out.write(batch.data(), 32);
+            out.write(reinterpret_cast<const char *>(meta), sizeof(meta));
+            out.write(reinterpret_cast<const char *>(ids.data() + j * L * K), L * K);
+            static_assert(sizeof(Frame) == L * width * sizeof(float));
+            out.write(reinterpret_cast<const char *>(&rows[j]), sizeof(Frame));
+            out.close();
+            require(bool(out), "live frame write");
+            std::filesystem::rename(path + ".tmp", path);
+            changed.insert(slot);
+            heads[slot] = {{"slot", slot}, {"position", pos}, {"batch", batch}, {"phase", phase}};
+        }
+        for (auto slot : changed)
+            head(slot);
+        first += n;
+        rows.clear();
+    }
+    void prediction(int slot, int pos, const json &j) {
+        if (root.empty() || !heads.count(slot) || heads.at(slot)["position"] != pos)
+            return;
+        for (const char *k : {"entropy_nats", "stop_mass", "top_margin", "kv_capacity", "logp"})
+            heads[slot][k] = j.at(k);
+        head(slot);
+    }
+};
+
 struct Observer {
+    Live live;
+    void forward(const char *phase) {
+        if (!active)
+            return;
+        try {
+            live.flush(phase, counts);
+        } catch (const std::exception &e) {
+            disable(e.what());
+        }
+    }
     std::ofstream file;
     bool active = false;
     std::string error;
@@ -116,6 +222,13 @@ struct Observer {
             d.clear();
         routed_limit.fill(0);
         shared_limit.fill(0);
+        live.start(cfg);
+        window_slot = -1;
+        if (!cfg.contains("path")) {
+            require(!live.root.empty(), "missing observation destination");
+            active = true;
+            return;
+        }
         auto path = cfg.at("path").get<std::string>();
         directory = std::filesystem::path(path).parent_path().string();
         if (directory.empty())
@@ -144,6 +257,8 @@ struct Observer {
     }
     // Little endian 5 x int32: kind, slot, absolute KV position, layer, payload bytes.
     void record(int kind, int slot, int pos, int layer, const void *p, size_t size) {
+        if (!file.is_open())
+            return;
         int32_t h[] = {kind, slot, pos, layer, int32_t(size)};
         require(bytes + sizeof(h) + size <= budget, "observation quota");
         if (bytes == 8 || (bytes >> 23) != ((bytes + sizeof(h) + size) >> 23))
@@ -161,6 +276,7 @@ struct Observer {
             auto j = prediction(row, n, id, stops.at(slot));
             j["kv_tokens"] = pos + 1;
             j["kv_capacity"] = context;
+            live.prediction(slot, pos, j);
             const auto text = j.dump();
             record(2, slot, pos, -1, text.data(), text.size());
             ++predictions;
@@ -308,6 +424,7 @@ struct Observer {
             retain(routed, D);
             retain(total, D);
             std::array<const float *, 7> contributions{};
+            std::array<int, 7> peaks{};
             for (int j = 0; j <= K; ++j) {
                 bool sh = j == K;
                 float limit = sh ? shared_limit[l] : routed_limit[l];
@@ -319,6 +436,11 @@ struct Observer {
                 stats(row, gate, H, limit, true);
                 stats(row, up, H, limit);
                 stats(row, act, H);
+                if (!live.root.empty())
+                    peaks[j] = int(
+                        std::max_element(act, act + H,
+                                         [](float a, float b) { return std::abs(a) < std::abs(b); }) -
+                        act);
                 stats(row, down, D);
                 stats(row, weighted, D);
                 retain(gate, H);
@@ -342,6 +464,7 @@ struct Observer {
                         float(dot(total, total, D)), cosine(routed, contributions[K], D),
                         cosine(total, residual, D), float(dot(before, before, 4 * D)),
                         float(dot(after, after, 4 * D)), cosine(before, after, 4 * D)});
+            live.layer(counts[l] - 1, l, row, peaks);
             record(1, slot, pos, l, row.data(), row.size() * sizeof(float));
             // Keep exact directions for aligned cross-generation cosine tests.
             record(5, slot, pos, l, total, D * sizeof(float));
@@ -359,7 +482,7 @@ struct Observer {
                     break;
                 }
         }
-        if (active) {
+        if (active && file.is_open()) {
             file.close();
             if (!file)
                 disable("observation flush");
