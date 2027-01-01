@@ -13,7 +13,7 @@ from harness import X64
 
 
 def discover(client, worker=c.DEFAULT_WORKER):
-    check(worker in c.WORKERS, "unknown Outpost name")
+    c.checked_worker(worker)
     candidates = []
     cursor = None
     seen = set()

@@ -39,6 +39,7 @@ from workspace import label
 REMOTE = "/workspace/outpost"
 DEFAULT_WORKER = "substrate-outpost"
 WORKERS = (DEFAULT_WORKER, "substrate-outpost-yolo")
+WORKER_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}")
 CHAT_LINK = f"ln -sT {REMOTE}/chat.py /usr/local/bin/outpost"
 GPU = "RTX_PRO_6000B_96GB"
 STATE = Path(
@@ -52,6 +53,25 @@ PROFILE = Path(
 RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; ./pa/python/bin/python3.12 -SBu engine.py'
 
 
+def checked_worker(name):
+    check(isinstance(name, str) and WORKER_NAME.fullmatch(name), "invalid worker name")
+    return name
+
+
+def worker_name(profile=None):
+    name = os.environ.get("OUTPOST_WORKER")
+    if not name and profile is None:
+        try:
+            loaded = json.loads(PROFILE.read_bytes())
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            profile = loaded
+    if not name and profile:
+        name = profile.get("worker")
+    return checked_worker(name or DEFAULT_WORKER)
+
+
 def request(profile):
     cfg = observability.config(profile)
     writable = (
@@ -63,7 +83,7 @@ def request(profile):
         ]
     )
     return CreateSandboxRequest(
-        name=DEFAULT_WORKER,
+        name=worker_name(profile),
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
@@ -182,7 +202,7 @@ def cli(argv=None, *, live=False):
     subs = parser.add_subparsers(dest="cmd")
     parser.set_defaults(cmd="status")
     if live:
-        parser.add_argument("--worker", choices=WORKERS, default=DEFAULT_WORKER)
+        parser.add_argument("--worker", default=worker_name())
         subs.add_parser(
             "install-chat", help="install the SSH chat client on this worker"
         )
@@ -254,7 +274,7 @@ def setup(client, sid, out):
 def check_lease(client, sid, worker=DEFAULT_WORKER):
     state = client.get(sid)
     check(
-        worker in WORKERS
+        checked_worker(worker) == worker
         and state.name == worker
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
@@ -429,7 +449,14 @@ def supervise(client, settings, paid):
         check(available, "no spot capacity; no retry")
         finish = deadline(time.time())
         cutoff = datetime.fromtimestamp(finish, UTC).isoformat()
-        save(out / "lease.json", {"stop_utc": cutoff, "archive_sha": digest(archive)})
+        save(
+            out / "lease.json",
+            {
+                "stop_utc": cutoff,
+                "archive_sha": digest(archive),
+                "worker": req.name,
+            },
+        )
         print("Hard stop (UTC):", cutoff, flush=True)
         with (
             lease(client, out, req) as sid,
@@ -443,7 +470,7 @@ def supervise(client, settings, paid):
             client.wait_for_creation(
                 sid, max_attempts=100, image_build_timeout_seconds=480
             )
-            check_lease(client, sid)
+            check_lease(client, sid, req.name)
             setup(client, sid, out)
             start = (
                 f"cd {REMOTE} || exit 1; umask 077; "
@@ -526,6 +553,7 @@ def main():
         print("No recorded Outpost.")
         return
     root, sid = active()
+    worker = json.loads((root / "lease.json").read_bytes()).get("worker", DEFAULT_WORKER)
     if args.cmd == "status":
         print("Collector", json.dumps(lease_recorder.status(root)))
         if (root / "volume-checkpoints.json").is_file():
@@ -549,7 +577,7 @@ def main():
         return
     if args.cmd == "watch" and (root / "released").is_file():
         return watch_ended(root)
-    check_lease(client, sid)
+    check_lease(client, sid, worker)
     if args.cmd == "network":
         print("Allowed destinations", network(client, sid, args.profile))
         return

@@ -4,7 +4,7 @@
 
 Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented **96 GB RTX PRO 6000 Blackwell**. Four chats can share one resident copy of the model. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves the evidence after each generation so you can inspect the run after the rental ends.
 
-**[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Get the Pi weight store on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store)
+**[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Which model files Outpost loads](SETUP.md#model-files)
 
 [Watch a BFCL tool decision](https://github.com/HarleyCoops/Substrate-Outpost/blob/native-live/BFCL.md) with the native Prime Agent harness and Outpost’s CUDA traces.
 
@@ -126,7 +126,7 @@ One expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared ten
 
 A token uses six routed experts per layer, plus one shared expert whose projections use `Q8_0`. That gives 258 routed selections per token. On the Pi, [the router](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/router.S#L489-L531) reads the type of each matrix and [the ARM64 dispatcher](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L245-L332) selects its dot-product kernel. Outpost runs the same quantized weights through CUDA kernels.
 
-The [public SUBI4ST release](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) contains the packed Pi store. For Outpost, [supply the quantized GGUF separately](SETUP.md). The [BF16 GGUF on Hugging Face](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) contains the source weights used for calibration.
+The GPU worker loads one file: `intellect-4-i4-iq1s-q8.gguf`, 67,893,579,968 bytes, SHA-256 `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6`. Put that file at `final/intellect-4-i4-iq1s-q8.gguf` on the private weights volume. The controller reads the matching [SUBI4ST store](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) for the 34,223-slice manifest. The [BF16 GGUF archive](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) is the 568.84 GB calibration source. The worker rejects it, and it also rejects the Pi store as a substitute for the quantized GGUF. [Model file checks](SETUP.md#model-files).
 
 The original worker reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. [Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
 
@@ -159,7 +159,7 @@ From a Linux checkout with [Prime installed and authenticated](SETUP.md#connect-
 
 The live test returned `391`, carried it into the next request and downloaded a file containing the same three digits. Look for the downloaded path in `local`. The [worked examples](EXAMPLES.md) cover tool verification, passing local text over stdin, research prompts and restoring a checkpoint.
 
-`outpost-live` selects one running personal `substrate-outpost` by default. Use `./outpost-live --worker substrate-outpost-yolo status` for the YOLO worker. It cannot rent or stop a GPU. Use `./outpost` on the original controller to [start or stop a lease](#operator-quick-start).
+`outpost-live` selects one running personal worker by default. The default name is `substrate-outpost`. Use `./outpost-live --worker NAME status` for another lease, including `substrate-outpost-yolo`. It cannot rent or stop a GPU. Use `./outpost` on the original controller to [start or stop a lease](#operator-quick-start).
 
 ## What persists?
 

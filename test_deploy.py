@@ -10,12 +10,24 @@ import controller as c
 class Lease(unittest.TestCase):
     def test_lease_defaults(self):
         req = c.request({"weights": "weights", "engine": "engine"})
+        self.assertEqual(req.name, c.DEFAULT_WORKER)
         self.assertTrue(req.spot and req.gpu_count == 1 and req.timeout_minutes == 300)
         self.assertIsNone(req.network_allowlist)
         self.assertEqual(req.network_denylist, [])
         self.assertFalse(req.environment_vars or req.secrets)
         self.assertEqual(len(req.volumes), 2)
         self.assertTrue(all(v.read_only for v in req.volumes))
+        named = c.request(
+            {"weights": "weights", "engine": "engine", "worker": "cursortest"}
+        )
+        self.assertEqual(named.name, "cursortest")
+        with TemporaryDirectory() as d:
+            profile = Path(d) / "profile.json"
+            profile.write_text('{"worker": "cursortest"}')
+            with patch.object(c, "PROFILE", profile), patch.dict(os.environ):
+                os.environ.pop("OUTPOST_WORKER", None)
+                self.assertEqual(c.worker_name(), "cursortest")
+                self.assertEqual(c.cli(["status"], live=True).worker, "cursortest")
 
     def test_failure_deletes_once(self):
         with TemporaryDirectory() as d:
