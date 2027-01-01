@@ -30,6 +30,7 @@ if [[ "$mode" != compile ]]; then
 fi
 [[ "$(cat revision)" == "$rev" ]]
 cmp "$here/gpu_trace_daemon.cpp" upstream/tools/i4-gpu-daemon/gpu_trace_daemon.cpp
+cmp "$here/observe.hpp" upstream/tools/i4-gpu-daemon/observe.hpp
 cmake -S upstream -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120-real \
     -DGGML_CUDA=ON -DGGML_NATIVE=OFF -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_GRAPHS=ON \

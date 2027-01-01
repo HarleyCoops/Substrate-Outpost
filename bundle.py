@@ -19,6 +19,7 @@ WORKER_FILES = (
     "station.py",
     "engine.py",
     "routing.py",
+    "observability.py",
     "route_dataset.py",
     "lease_capture.py",
     "batches.py",
@@ -125,6 +126,8 @@ def pack(out, profile):
             entry.size = len(data)
             target.addfile(entry, io.BytesIO(data))
 
+        if "observability" in profile:
+            add("observability.json", json.dumps(profile["observability"]).encode())
         for name in WORKER_FILES:
             add(name, (ROOT / name).read_bytes())
         add(

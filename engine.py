@@ -184,6 +184,14 @@ def run():
         "-t",
         "8",
     ]
+    recorder = None
+    cfg = Path("observability.json")
+    if cfg.is_file():
+        from observability import Recorder
+
+        recorder = Recorder(json.loads(cfg.read_bytes()), engine_sha())
+        cmd.append("--observe")
+        report["observation_run"] = recorder.run
     with open("engine.log", "w") as log:
         proc = subprocess.Popen(
             cmd,
@@ -216,6 +224,10 @@ def run():
             check(
                 banner.get("status") == "ready" and banner["load_ms"] > 0, "bad banner"
             )
+            if recorder:
+                check(
+                    banner.get("observation") == 1, "daemon lacks observation support"
+                )
             loaded = device()
             placement = audit(
                 Path("engine.log").read_text(errors="replace"),
@@ -230,7 +242,7 @@ def run():
                 jobs=[],
             )
             print("Model ready", placement, flush=True)
-            traced = TracedRPC(rpc, report["engine_sha"])
+            traced = TracedRPC(rpc, report["engine_sha"], recorder)
             report["expert_routing"] = "top6-43x6-v1"
 
             with Batcher(traced) as generate:

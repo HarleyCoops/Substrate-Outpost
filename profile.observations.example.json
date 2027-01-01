@@ -1,0 +1,7 @@
+{
+  "observability": {
+    "volumes": ["outpost-obs-01", "outpost-obs-02", "outpost-obs-03"],
+    "repeat_layer": 42,
+    "window": {"slot": 0, "start": 0, "stop": 16, "layer": 42}
+  }
+}

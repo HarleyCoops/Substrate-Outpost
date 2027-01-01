@@ -48,7 +48,8 @@ def append(record):
 class TracedRPC:
     """The batch thread is the sole owner of the daemon and its trace buffer."""
 
-    def __init__(self, rpc, engine):
+    def __init__(self, rpc, engine, recorder=None):
+        self.recorder = recorder
         self.rpc = rpc
         self.engine = engine
         SPOOL.mkdir(mode=0o700, exist_ok=True)
@@ -88,11 +89,21 @@ class TracedRPC:
                 "captured" if shutil.disk_usage(SPOOL).free >= 4 * 1024**3 else "disk"
             )
         )
+        if self.recorder:
+            score_status = (
+                "unavailable"  # separate private format, never in the legacy index
+            )
+            capture = self.recorder.begin(batch, sessions)
+            if capture:
+                request["observation"] = capture
         if score_status == "captured":
             request["scores_out"] = str(score_file)
         try:
             request.update(trace_out=str(tmp), trace_format="bin")
             out = self.rpc(cmd=cmd, **request)
+            if self.recorder and capture:
+                after = self.recorder.device.sample()
+                observation = out.pop("observation", {})
             stats = out["trace_stats"]
             check(
                 stats["enabled"]
@@ -171,6 +182,8 @@ class TracedRPC:
                 )
                 self.parents[slot] = (gid, end)
                 by_slot[slot]["route_id"] = gid
+            if self.recorder and capture:
+                self.recorder.finish(observation, after, raw, rows, intervals, out)
             return out
         finally:
             tmp.unlink(missing_ok=True)

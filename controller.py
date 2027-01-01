@@ -24,6 +24,8 @@ from prime_sandboxes import (
 from prime_sandboxes.models import VolumeMount
 
 import lease_recorder
+import observability
+import observation_volumes
 from bundle import pack
 from common import check, digest, engine_sha, save
 from outpost_tools import HOSTS
@@ -47,6 +49,15 @@ RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; 
 
 
 def request(profile):
+    cfg = observability.config(profile)
+    writable = (
+        []
+        if not cfg
+        else [
+            VolumeMount(name=n, mount_path=str(path), read_only=False)
+            for n, path in zip(cfg["volumes"], observability.MOUNTS, strict=True)
+        ]
+    )
     return CreateSandboxRequest(
         name=DEFAULT_WORKER,
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
@@ -62,6 +73,7 @@ def request(profile):
         volumes=[
             VolumeMount(name=profile["weights"], mount_path="/weights", read_only=True),
             VolumeMount(name=profile["engine"], mount_path="/traces", read_only=True),
+            *writable,
         ],
     )
 
@@ -180,7 +192,9 @@ def cli(argv=None, *, live=False):
             help="BILLABLE one spot GPU, maximum 300 minutes",
         )
         subs.add_parser("stop")
-        subs.add_parser("network").add_argument("profile", choices=("off", TOOL_PROFILE))
+        subs.add_parser("network").add_argument(
+            "profile", choices=("off", TOOL_PROFILE)
+        )
     subs.add_parser("status")
     for name in ("sync", "ask", "chat", "clone", "restore", "fetch"):
         p = subs.add_parser(name)
@@ -332,6 +346,44 @@ def exchange(client, sid, root, job, source=None, *, interactive=False):
     return response
 
 
+@contextlib.contextmanager
+def capture_disks(client, sid, out, disks, finish):
+    if not disks:
+        yield None
+        return
+    checkpoints = observation_volumes.Checkpoints(client, sid, out, disks)
+    previous = out / "volume-checkpoints.json"
+    if previous.is_file():
+        saved = json.loads(previous.read_bytes())
+        check(set(saved) == set(disks), "observation volume mismatch")
+        checkpoints.disks = saved
+        for disk in saved.values():
+            disk.pop("final_id", None)
+    else:
+        checkpoints.store()
+    try:
+        yield checkpoints
+    finally:
+        # No new work. Only a cleanly stopped process can produce a final receipt.
+        stopped = False
+        try:
+            stopped = (
+                command(
+                    client,
+                    sid,
+                    f"cd {REMOTE} && touch stop && for i in $(seq 1 60); do "
+                    "if test -f exitcode; then cat exitcode; break; fi; sleep 1; done",
+                    timeout=70,
+                )
+                == "0"
+            )
+        except observation_volumes.CHECKPOINT_ERRORS as exc:
+            print("Worker drain failed", type(exc).__name__, flush=True)
+        checkpoints.finish(
+            min(time.time() + 300, finish - lease_recorder.RESERVE), stopped
+        )
+
+
 def supervise(client, settings, paid):
     pin = engine_sha()
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -345,14 +397,8 @@ def supervise(client, settings, paid):
             )
         recorder_cmd = lease_recorder.settings(settings)
         req = request(settings)
-        for mount in req.volumes:
-            v = client.volumes.get(mount.name)
-            check(
-                v.namespace == settings["owner"]
-                and v.visibility.value == "PRIVATE"
-                and v.head_checkpoint_id,
-                "private volume check",
-            )
+        observation_volumes.validate(client, req, settings["owner"])
+        disks = [m.name for m in req.volumes if not m.read_only]
         out = Path(tempfile.mkdtemp(dir=STATE, prefix="lease-" if paid else "check-"))
         print("State:", out, flush=True)
         archive = pack(out, settings)
@@ -375,9 +421,11 @@ def supervise(client, settings, paid):
         cutoff = datetime.fromtimestamp(finish, UTC).isoformat()
         save(out / "lease.json", {"stop_utc": cutoff, "archive_sha": digest(archive)})
         print("Hard stop (UTC):", cutoff, flush=True)
-        with lease(client, out, req) as sid, lease_recorder.Recorder(
-            recorder_cmd, out, req.name, finish
-        ) as recorder:
+        with (
+            lease(client, out, req) as sid,
+            lease_recorder.Recorder(recorder_cmd, out, req.name, finish) as recorder,
+            contextlib.ExitStack() as resources,
+        ):
             marker = STATE / "starting"
             marker.write_text(out.name + "\n")
             marker.replace(STATE / "current")
@@ -394,10 +442,13 @@ def supervise(client, settings, paid):
                 + ' >host.log 2>&1; code=$?; echo "$code" >exitcode; exit "$code"'
             )
             job = client.start_background_job(sid, start)
+            checkpoints = resources.enter_context(
+                capture_disks(client, sid, out, disks, finish)
+            )
             print("Worker:", job.job_id, flush=True)
             failures = 0
             last = None
-            drain = finish - lease_recorder.RESERVE
+            drain = finish - lease_recorder.RESERVE - (390 if disks else 0)
             while time.time() < drain and not (out / "stop").exists():
                 recorder.start()
                 try:
@@ -426,6 +477,8 @@ def supervise(client, settings, paid):
                     data = json.loads(state)
                     save(out / "status.json", data)
                     state = data["state"]
+                if checkpoints and state in ("ready", "busy"):
+                    checkpoints.tick()
                 if state != last:
                     print("Worker:", state, flush=True)
                     last = state
@@ -451,6 +504,8 @@ def main():
     root, sid = active()
     if args.cmd == "status":
         print("Collector", json.dumps(lease_recorder.status(root)))
+        if (root / "volume-checkpoints.json").is_file():
+            print("Volume checkpoints", (root / "volume-checkpoints.json").read_text())
         state = client.get(sid)
         print(
             state.status,
@@ -463,7 +518,8 @@ def main():
                 command(
                     client,
                     sid,
-                    f"if test -e {REMOTE}/status.json; then cat {REMOTE}/status.json; else printf preparing; fi",
+                    f"if test -e {REMOTE}/status.json; then cat {REMOTE}/status.json; else printf preparing; fi; "
+                    f"if test -e {REMOTE}/observation-status.json; then cat {REMOTE}/observation-status.json; fi",
                 )
             )
         return
@@ -473,7 +529,11 @@ def main():
         return
     if args.cmd == "stop":
         (root / "stop").touch()
-        for _ in range(lease_recorder.RESERVE + 25):
+        for _ in range(
+            lease_recorder.RESERVE
+            + 25
+            + (390 if (root / "volume-checkpoints.json").exists() else 0)
+        ):
             if (root / "released").exists():
                 print((root / "released").read_text().strip())
                 return
@@ -485,6 +545,15 @@ def main():
             except BlockingIOError:
                 raise RuntimeError("shutdown still in progress, check status") from None
             if not (root / "released").exists():
+                receipt = root / "volume-checkpoints.json"
+                if receipt.is_file():
+                    # A dead supervisor cannot drain the three private volumes.
+                    saved = json.loads(receipt.read_bytes())
+                    until = datetime.fromisoformat(
+                        json.loads((root / "lease.json").read_bytes())["stop_utc"]
+                    ).timestamp()
+                    with capture_disks(client, sid, root, list(saved), until):
+                        pass
                 release(client, sid, root)
         return
     submit(client, sid, root, args)

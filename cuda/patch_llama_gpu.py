@@ -48,6 +48,7 @@ void   substrate_i4_trace_clear_pending(void);
 void   substrate_i4_trace_reset_counters(void);
 void   substrate_i4_trace_get_stats(struct substrate_i4_trace_stats * out);
 size_t substrate_i4_trace_pending_count(void);
+bool substrate_i4_trace_key(size_t index, int32_t *seq, int32_t *pos);
 size_t substrate_i4_trace_drain(struct substrate_i4_route_record * out_records, size_t max_records);
 // Copies [n_positions, 40, 256] float32 learned-layer (L3..L42) selection scores for slots [0..n_positions-1].
 bool   substrate_i4_scores_copy(float * out_f32, size_t n_positions);
@@ -513,6 +514,16 @@ size_t substrate_i4_trace_pending_count(void) {
     return substrate_i4_gpu::tracer().pending_count();
 }
 
+bool substrate_i4_trace_key(size_t index, int32_t *seq, int32_t *pos) {
+    auto &tr = substrate_i4_gpu::tracer();
+    std::lock_guard<std::mutex> guard(tr.mu);
+    if (index >= tr.pending_meta.size()) return false;
+    const auto &r = tr.pending_meta[index];
+    *seq = r.seq_id;
+    *pos = r.pos;
+    return true;
+}
+
 size_t substrate_i4_trace_drain(struct substrate_i4_route_record * out_records, size_t max_records) {
     return substrate_i4_gpu::tracer().drain(out_records, max_records);
 }
@@ -621,6 +632,7 @@ def patch_tree(root: Path, daemon_cpp: Path) -> None:
 
     daemon_dir = root / "tools" / "i4-gpu-daemon"
     daemon_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(daemon_cpp.with_name("observe.hpp"), daemon_dir / "observe.hpp")
     shutil.copyfile(daemon_cpp, daemon_dir / "gpu_trace_daemon.cpp")
     (daemon_dir / "CMakeLists.txt").write_text(DAEMON_CMAKE, encoding="utf-8")
 

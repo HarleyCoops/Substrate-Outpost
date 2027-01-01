@@ -29,14 +29,20 @@ static void require(bool ok, const std::string &why) {
     if (!ok) throw std::runtime_error(why);
 }
 
+#include "observe.hpp"
+
 struct Options {
     std::string model;
     int layers = 999, ctx = 32768, batch = 512, ubatch = 512, slots = 4, threads = 8;
-    bool mmap = true;
+    bool mmap = true, observe = false;
 
     Options(int argc, char **argv) {
         for (int i = 1; i < argc; ++i) {
             std::string key = argv[i];
+            if (key == "--observe") {
+                observe = true;
+                continue;
+            }
             if (key == "--mmap" || key == "--no-mmap") {
                 mmap = key == "--mmap";
                 continue;
@@ -158,6 +164,7 @@ struct Session {
 
 class Engine {
     const Options &opt;
+    obs::Observer observer;
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
     std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch{nullptr, llama_batch_ext_free};
@@ -192,11 +199,12 @@ class Engine {
         llama_synchronize(ctx.get());
     }
 
-    llama_token argmax(int idx) const {
+    llama_token argmax(int idx, const Session &s, int pos) {
         const float *row = llama_get_logits_ith(ctx.get(), idx);
         require(row != nullptr, "no logits");
         const auto best = std::max_element(row, row + vocab_size);
         require(std::isfinite(*best), "nonfinite logits");
+        observer.token(s.id, pos, row, vocab_size, int(best - row), llama_n_ctx_seq(ctx.get()));
         return llama_token(best - row);
     }
 
@@ -234,6 +242,19 @@ class Engine {
         require(!tracing || max_rows <= 65536, "trace capacity exceeded");
         substrate_i4_scores_set_enabled(scores);
         substrate_i4_trace_reset_counters();
+        if (q.contains("observation")) {
+            require(opt.observe && tracing && !scores, "observation needs --observe and route tracing");
+            try {
+                observer.start(q.at("observation"));
+                for (const auto &s : sessions) {
+                    std::set<int> stops(s.stops.begin(), s.stops.end());
+                    if (!s.ignore)
+                        for (int t = 0; t < vocab_size; ++t)
+                            if (llama_vocab_is_eog(vocab, t)) stops.insert(t);
+                    observer.stops[s.id].assign(stops.begin(), stops.end());
+                }
+            } catch (const std::exception &e) { observer.disable(e.what()); }
+        }
         Tokens predictions;
         const auto start = Clock::now();
         for (auto &s : sessions) {
@@ -246,9 +267,9 @@ class Engine {
                 forward();
                 if (all)
                     for (size_t j = i; j < end; ++j)
-                        predictions.push_back(argmax(int(j - i)));
+                        predictions.push_back(argmax(int(j - i), s, s.start+int(j)));
             }
-            if (!replay) s.sample(argmax(-1), vocab);
+            if (!replay) s.sample(argmax(-1, s, s.pos-1), vocab);
         }
         const double prefill = ms(start);
         std::vector<double> intervals;
@@ -266,7 +287,7 @@ class Engine {
             if (active.empty()) break;
             forward();
             for (size_t i = 0; i < active.size(); ++i)
-                active[i]->sample(argmax(int(i)), vocab);
+                active[i]->sample(argmax(int(i), *active[i], active[i]->pos-1), vocab);
             intervals.push_back(ms(step));
         }
         const double compute = ms(start);
@@ -313,6 +334,7 @@ class Engine {
             r["aggregate_decode_tok_per_s_incl_flush"] = r.at("decode_tok_per_s_incl_flush");
         } else
             r.update(outputs.at(0));
+        if (q.contains("observation")) r["observation"] = observer.finish(rows);
         return r;
     }
 
@@ -335,6 +357,10 @@ class Engine {
         cp.n_threads = cp.n_threads_batch = o.threads;
         cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
         cp.type_k = cp.type_v = GGML_TYPE_F32;
+        if (o.observe) {
+            cp.cb_eval = obs::Observer::callback;
+            cp.cb_eval_user_data = &observer;
+        }
         ctx.reset(llama_init_from_model(model.get(), cp));
         require(bool(ctx), "context creation failed");
         batch.reset(llama_batch_ext_init(ctx.get()));
@@ -353,6 +379,7 @@ class Engine {
             try {
                 return run(q, cmd == "replay_positions", cmd == "generate_concurrent");
             } catch (...) {
+                observer.disable("RPC failed");
                 clear(-1);
                 substrate_i4_trace_reset_counters();
                 throw;
@@ -366,7 +393,7 @@ class Engine {
 static int serve(const Options &opt) {
     const auto start = Clock::now();
     Engine engine(opt);
-    std::cout << json({{"status", "ready"}, {"load_ms", ms(start)}}) << std::endl;
+    std::cout << json({{"status", "ready"}, {"observation", opt.observe ? 1 : 0}, {"load_ms", ms(start)}}) << std::endl;
     std::string line;
     while (std::getline(std::cin, line)) {
         try {

@@ -2,17 +2,19 @@
 
 One Linux x86-64 process loads the INTELLECT-4 GGUF and accepts token IDs over stdin. It runs greedy decoding and can record the six expert IDs selected at each of 43 layers. The deployment target is a **96 GB NVIDIA RTX PRO 6000 Blackwell**, compute capability 12.0. This build emits SM120 machine code.
 
+The experimental [expert recorder](../OBSERVATIONS.md) adds the optional `--observe` flag. Rebuild, qualify on Blackwell and pin the new digest before using this mode.
+
 ## What came from the deployment
 
-- [The graph patch](patch_llama_gpu.py) matches the one on the deployment volume byte for byte. It inserts route capture and optional router score capture into the [pinned llama.cpp graph](https://github.com/ggml-org/llama.cpp/tree/165d8a2fefaffe02335ca2c98a225c6b1158b04a). Upstream ggml supplies the CUDA kernels.
-- [The C++ daemon](gpu_trace_daemon.cpp) is a **reconstruction** of the executable's interface. Both archived copies of its original C++ file were empty. The historical binary survived. We tested it against this implementation. The [build script](build.sh) describes how we built this version.
+- [The graph patch](patch_llama_gpu.py) now adds a lookup for sequence and position to the [original deployment patch](https://github.com/HarleyCoops/Substrate-Outpost/blob/8d66500/cuda/patch_llama_gpu.py). It inserts route capture and optional router score capture into the [pinned llama.cpp graph](https://github.com/ggml-org/llama.cpp/tree/165d8a2fefaffe02335ca2c98a225c6b1158b04a). Upstream ggml supplies the CUDA kernels.
+- [The C++ daemon](gpu_trace_daemon.cpp) is a **reconstruction** of the executable's interface. Both archived copies of its original C++ file were empty. The historical binary survived. The comparison below used the source before the observation changes. The [build script](build.sh) describes how we built this version.
 - [The smoke test](smoke.py) and [recorded output](reference.txt) let you check the comparison. No private agent messages are needed. The test starts a new process and uses fixed token IDs.
 
 | SHA-256 | Artifact |
 | --- | --- |
 | `fbb665905db40c8c8d96b854754f84d1a46788a6f62258c1a4743c6bf5eec82d` | Deployed graph patch |
 | `b38df711afe9075aece71fb70155a01c1f58beacc4c3cf1f01e910bcb64a755f` | Historical executable, default Outpost pin |
-| `6c347866077c8a41a5d3f4d5d5b4bcef7a4281bfe44922f4ac5d7dee37714823` | Executable from this source in the comparison |
+| `6c347866077c8a41a5d3f4d5d5b4bcef7a4281bfe44922f4ac5d7dee37714823` | Pre-observation public executable in the comparison |
 | `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6` | Mixed IQ1_S/Q8 GGUF, 67,893,579,968 bytes |
 
 Compiler versions and build paths can change binary hashes. Pin your own reviewed artifact.
