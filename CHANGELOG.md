@@ -1,5 +1,11 @@
 # Release notes
 
+## 2027-01-01 · Quantized GGUF identity
+
+Setup now names the exact INTELLECT-4 file Outpost loads: `intellect-4-i4-iq1s-q8.gguf`, with its byte size and SHA-256. The public SUBI4ST store remains the controller manifest. The BF16 GGUF archive remains the calibration source. [Model files](SETUP.md#model-files)
+
+Operators can set profile `worker` or `OUTPOST_WORKER` to choose the Prime sandbox name. The live client reads that name from the profile when present. The default remains `substrate-outpost`.
+
 ## 2026-12-31 · Automatic lease recording
 
 Paid launches now start an event collector, sync metadata to the configured private Hub dataset and checkpoint all sessions before release. [Setup and recovery](RECORDING.md)

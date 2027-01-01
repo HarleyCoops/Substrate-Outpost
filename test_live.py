@@ -33,6 +33,11 @@ def page(*items, cursor=None):
 
 class Live(unittest.TestCase):
     def setUp(self):
+        self.profile = patch.object(
+            c, "PROFILE", Path("/nonexistent-outpost-profile.json")
+        )
+        self.profile.start()
+        self.addCleanup(self.profile.stop)
         self.client = Mock()
         self.client.list.return_value = page(sandbox())
         self.client.get.return_value = sandbox()
