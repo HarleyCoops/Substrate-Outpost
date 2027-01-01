@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from common import GGUF, SHA, SIZE, check, digest, engine_sha, rate, save
+from common import ENGINE_SHA, GGUF, SHA, SIZE, check, digest, engine_sha, rate, save
 
 
 def stage(source, dest, size):
@@ -192,6 +192,10 @@ def run():
         recorder = Recorder(json.loads(cfg.read_bytes()), engine_sha())
         cmd.append("--observe")
         report["observation_run"] = recorder.run
+    # Use the same graph settings as the unfused qualification probe.
+    if recorder or os.environ.get("OUTPOST_LIVE") == "1" or engine_sha() != ENGINE_SHA:
+        os.environ.update(GGML_CUDA_DISABLE_FUSION="1", GGML_CUDA_DISABLE_GRAPHS="1")
+        report["cuda_execution"] = "unfused-no-graphs"
     with open("engine.log", "w") as log:
         proc = subprocess.Popen(
             cmd,

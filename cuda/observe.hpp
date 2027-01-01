@@ -335,6 +335,18 @@ struct Observer {
                                                    "l_last"};
         return keys;
     }
+    // ggml appends " (view)" to slices of a tensor. Reading a single
+    // expert view under the full tensor name overwrites the other five.
+    static int layer_id(const std::string &name) {
+        const auto dash = name.rfind('-');
+        if (dash == std::string::npos || !names().count(name.substr(0, dash)))
+            return -1;
+        const auto suffix = name.substr(dash + 1);
+        if (suffix.empty() || suffix.size() > 2 || suffix.find_first_not_of("0123456789") != std::string::npos)
+            return -1;
+        int l = std::stoi(suffix);
+        return l < L ? l : -1;
+    }
     static bool callback(ggml_tensor *t, bool ask, void *user) noexcept {
         auto &self = *static_cast<Observer *>(user);
         if (!self.active)
@@ -344,15 +356,12 @@ struct Observer {
             std::string name = t->name;
             if (name == "h_nextn" && t->ne[0] == D && t->ne[1] == 4)
                 name = "l_last-42";
-            const auto dash = name.rfind('-');
-            if (dash == std::string::npos || !names().count(name.substr(0, dash)))
-                return !ask;
-            int l = std::stoi(name.substr(dash + 1));
-            if (l < 0 || l >= L)
+            int l = layer_id(name);
+            if (l < 0)
                 return !ask;
             if (ask)
                 return true;
-            auto key = name.substr(0, dash);
+            auto key = name.substr(0, name.rfind('-'));
             if (key == "ffn_moe_probs_biased")
                 self.data[l]["bias"] = read(t->src[1]);
             if (key == "ffn_moe_swiglu_limited" || key == "ffn_swiglu_limited") {

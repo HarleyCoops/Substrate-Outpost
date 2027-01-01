@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from prime_sandboxes import (
     CreateSandboxRequest,
     SandboxClient,
     SandboxError,
+    SandboxNotRunningError,
     SandboxFileNotFoundError,
 )
 from prime_sandboxes.models import VolumeMount
@@ -496,6 +498,20 @@ def supervise(client, settings, paid):
                     time.sleep(min(1, max(0, drain - time.time())))
 
 
+def watch_ended(root):
+    """An expired stream alone says nothing about the state of its archive."""
+    marker = root / "released"
+    status = marker.read_text().strip() if marker.is_file() else ""
+    if status == "TERMINATED" or (not status and (root / "stop").exists()):
+        print("Live view ended. This worker was released.", file=sys.stderr)
+        print(f"Local run records: {root}", file=sys.stderr)
+        return
+    raise SystemExit(
+        f"Live view interrupted. Worker unavailable ({status or 'disconnected'}). "
+        f"Check collection status and checkpoints in {root}."
+    )
+
+
 def main():
     os.umask(0o077)
     args = cli()
@@ -531,6 +547,8 @@ def main():
                 )
             )
         return
+    if args.cmd == "watch" and (root / "released").is_file():
+        return watch_ended(root)
     check_lease(client, sid)
     if args.cmd == "network":
         print("Allowed destinations", network(client, sid, args.profile))
@@ -584,7 +602,10 @@ def submit(client, sid, root, args):
             cmd = f"cd {REMOTE} && ./pa/python/bin/python3.12 -SB watch.py --packet --slot {slot} --back {back}"
             return json.loads(command(client, sid, cmd, timeout=20))
 
-        watch.watch(args, fetch)
+        try:
+            watch.watch(args, fetch)
+        except SandboxNotRunningError:
+            watch_ended(root)
         return
     session = label(args.session)
     if args.cmd == "chat":
@@ -606,8 +627,6 @@ def submit(client, sid, root, args):
         )
         source = None
         if args.cmd == "ask":
-            import sys
-
             job["prompt"] = sys.stdin.read(6001) if args.prompt == "-" else args.prompt
             check(0 < len(job["prompt"]) <= 6000, "prompt size")
             if args.tools:

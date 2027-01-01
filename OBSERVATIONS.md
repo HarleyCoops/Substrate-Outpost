@@ -2,7 +2,7 @@
 
 This experiment compares consecutive calls with identical tool names, arguments, recorded outcomes and emitted token IDs. For each aligned predictor position it compares selected expert sets across all 43 layers. It also compares the combined feed-forward output and four-stream residual after a chosen layer. A high residual cosine could reflect a large inherited residual, so inspect the feed-forward cosine, energy and cancellation together. Correlation alone cannot identify a causal expert.
 
-**Status** · The live reader and numerical writer have passed offline fixture tests. Blackwell qualification is pending. Existing deployments and old traces are unchanged. The main controller's lease remains five hours.
+**Status** · On a 96 GB RTX PRO 6000 Blackwell the short probe matched generated tokens and routed IDs across all three modes with CUDA fusion and graph replay disabled. With the backend defaults, the tokens matched and routes diverged. Existing deployments and old traces are unchanged. The main controller's lease remains five hours.
 
 ## Watch a worker during inference
 
@@ -63,7 +63,7 @@ The sample profile stores raw layer 42 in slot 0 at absolute positions [0,16). I
 python3 cuda/qualify.py cuda/out/i4-gpu-daemon-sm120 "$MODEL"
 ```
 
-The callback synchronizes graph nodes and copies tensors to the host. This can break fusion, change rounding and substantially slow inference. Stop on any parity or coverage failure. Even a passing short probe needs a representative long-context pilot to estimate sustained throughput and checkpoint latency. The probe excludes the controller's post-generation hashing and publication time.
+The probe and the controller use `GGML_CUDA_DISABLE_FUSION=1` and `GGML_CUDA_DISABLE_GRAPHS=1` for the instrumented build. Use `--backend-defaults` only to measure the alternate execution mode. The callback synchronizes graph nodes and copies tensors to the host. This can break fusion, change rounding and substantially slow inference. Stop on any parity or coverage failure. Even a passing short probe needs a representative long-context pilot to estimate sustained throughput and checkpoint latency. The probe excludes the controller's post-generation hashing and publication time.
 
 Place the reviewed binary in a separate private engine volume at `bin/i4-gpu-daemon-sm120`. Set the copied profile's `engine` to that volume. Export the reviewed digest on controller and clients. Run the normal preflight without the paid flag.
 

@@ -29,6 +29,10 @@ int main(int argc, char **argv) {
     auto tok = obs::prediction(logits, 2, 0, {1});
     require(tok["stop_mass"] == 0.5 && tok["top_margin"] == 0, "probability");
     require(std::abs(tok["entropy_nats"].get<double>() - std::log(2.)) < 1e-6, "entropy");
+    require(obs::Observer::layer_id("ffn_moe_weighted-0") == 0, "weighted tensor");
+    require(obs::Observer::layer_id("ffn_moe_weighted-0 (view)") == -1, "expert slice");
+    require(obs::Observer::layer_id("l_last-42") == 42, "last layer");
+    require(obs::Observer::layer_id("l_last-43") == -1, "invalid layer");
     obs::Observer o;
     json cfg = {{"path", argv[1]}, {"reserve", 0}, {"bytes", 32}};
     o.start(cfg);

@@ -153,13 +153,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("daemon", type=Path)
     parser.add_argument("model", type=Path)
+    parser.add_argument(
+        "--backend-defaults", action="store_true",
+        help="diagnose the backend defaults instead of the archive configuration",
+    )
     args = parser.parse_args()
+    flags = ("GGML_CUDA_DISABLE_FUSION", "GGML_CUDA_DISABLE_GRAPHS")
+    for key in flags:
+        if args.backend_defaults:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = "1"
     check(digest(args.model) == SHA, "unexpected GGUF")
     with tempfile.TemporaryDirectory() as tmp:
         ref, a = probe(args.daemon, args.model, Path(tmp), False)
         observed, b = probe(args.daemon, args.model, Path(tmp), True)
         archived, c = probe(args.daemon, args.model, Path(tmp), True, True)
         result = {
+            "cuda_flags": {k: os.environ.get(k) for k in flags},
             "archive_s": c,
             "archive_ratio": c / a,
             "engine": digest(args.daemon),

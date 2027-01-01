@@ -3,7 +3,7 @@
 import json
 import tempfile
 import unittest
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -78,6 +78,26 @@ class Watch(unittest.TestCase):
         self.assertEqual(report["state"]["ids"], list(IDS))
         self.assertIn("routes only", watch.render(report, 42, False))
         self.assertNotIn("layers", report)
+
+    def test_watch_ends_when_controller_releases_worker(self):
+        args = controller.cli(["watch", "--once", "--json"])
+        Path("stop").touch()
+        err = controller.SandboxNotRunningError("sandbox")
+        with (
+            patch.object(controller, "command", side_effect=err),
+            redirect_stderr(StringIO()) as log,
+            redirect_stdout(StringIO()) as data,
+        ):
+            controller.submit(None, "sandbox", Path.cwd(), args)
+        self.assertIn("worker was released", log.getvalue())
+        self.assertEqual(data.getvalue(), "")
+
+    def test_watch_reports_unexpected_disconnect(self):
+        args = controller.cli(["watch", "--once"])
+        err = controller.SandboxNotRunningError("sandbox")
+        with patch.object(controller, "command", side_effect=err):
+            with self.assertRaisesRegex(SystemExit, "Live view interrupted"):
+                controller.submit(None, "sandbox", Path.cwd(), args)
 
     def test_cli(self):
         for live in (True, False):
