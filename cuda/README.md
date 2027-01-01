@@ -1,8 +1,8 @@
-# Build the Outpost CUDA daemon for Blackwell
+# Build the Outpost CUDA daemon for Blackwell or Hopper
 
-One Linux x86-64 process loads the INTELLECT-4 GGUF and accepts token IDs over stdin. It runs greedy decoding and can record the six expert IDs selected at each of 43 layers. The deployment target is a **96 GB NVIDIA RTX PRO 6000 Blackwell**, compute capability 12.0. This build emits SM120 machine code.
+One Linux x86-64 process loads the INTELLECT-4 GGUF and accepts token IDs over stdin. It runs greedy decoding and can record the six expert IDs selected at each of 43 layers. The default deployment target is a **96 GB NVIDIA RTX PRO 6000 Blackwell**, compute capability 12.0. The default build emits SM120 machine code. The BFCL pilot also supports SM90 for an H100.
 
-The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost sets `OUTPOST_LIVE=1` or a standalone caller passes `--observe`. The worker automatically requests a bounded live feed on supported binaries. Rebuild, qualify on Blackwell and pin the new digest before using this mode.
+The experimental [expert recorder](../OBSERVATIONS.md) activates when Outpost sets `OUTPOST_LIVE=1` or a standalone caller passes `--observe`. The worker automatically requests a bounded live feed on supported binaries. Rebuild, qualify on the target GPU and pin the new digest before using this mode.
 
 ## What came from the deployment
 
@@ -27,6 +27,16 @@ Run from the Outpost root. The build needs Git, tar, Python 3, a C++17 compiler,
 ./cuda/build.sh
 (cd cuda/out && sha256sum -c i4-gpu-daemon-sm120.sha256)
 ```
+
+For an H100 use a separate build directory and request the Hopper instruction set. Blackwell remains the default target.
+
+```bash
+CUDA_ARCH=90 ./cuda/build.sh cuda/out-sm90
+(cd cuda/out-sm90 && sha256sum -c i4-gpu-daemon-sm90.sha256)
+python3 cuda/qualify.py cuda/out-sm90/i4-gpu-daemon-sm90 "$MODEL"
+```
+
+Set `MODEL` to the pinned GGUF before qualification. The probe checks token IDs and expert routes on one GPU under three recording modes. Record the GPU model, binary hash and CUDA flags alongside the result. Comparing two different GPUs requires a separate test.
 
 For a container build on an x86-64 host with Docker, use a fresh output directory. This example installs build dependencies inside the container.
 

@@ -1,4 +1,4 @@
-"""Sequential Blackwell probe for output parity, coverage and diagnostic overhead."""
+"""Sequential CUDA probe for output parity, coverage and diagnostic overhead."""
 
 import argparse
 import json
@@ -149,31 +149,23 @@ def probe(daemon, model, root, enabled, archive=False):
     return samples, statistics.median(times)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("daemon", type=Path)
-    parser.add_argument("model", type=Path)
-    parser.add_argument(
-        "--backend-defaults", action="store_true",
-        help="diagnose the backend defaults instead of the archive configuration",
-    )
-    args = parser.parse_args()
+def compare(daemon, model, backend_defaults=False):
+    """Run after the caller validates the GGUF against SHA."""
     flags = ("GGML_CUDA_DISABLE_FUSION", "GGML_CUDA_DISABLE_GRAPHS")
     for key in flags:
-        if args.backend_defaults:
+        if backend_defaults:
             os.environ.pop(key, None)
         else:
             os.environ[key] = "1"
-    check(digest(args.model) == SHA, "unexpected GGUF")
     with tempfile.TemporaryDirectory() as tmp:
-        ref, a = probe(args.daemon, args.model, Path(tmp), False)
-        observed, b = probe(args.daemon, args.model, Path(tmp), True)
-        archived, c = probe(args.daemon, args.model, Path(tmp), True, True)
+        ref, a = probe(daemon, model, Path(tmp), False)
+        observed, b = probe(daemon, model, Path(tmp), True)
+        archived, c = probe(daemon, model, Path(tmp), True, True)
         result = {
             "cuda_flags": {k: os.environ.get(k) for k in flags},
             "archive_s": c,
             "archive_ratio": c / a,
-            "engine": digest(args.daemon),
+            "engine": digest(daemon),
             "model": SHA,
             "tokens_equal": all(x[1] == ref[0][1] for x in ref + observed + archived),
             "routes_equal": all(x[0] == ref[0][0] for x in ref + observed + archived),
@@ -181,11 +173,25 @@ def main():
             "observed_s": b,
             "elapsed_ratio": b / a,
         }
-        print(json.dumps(result, indent=2))
         check(
             result["tokens_equal"] and result["routes_equal"],
             "diagnostic changed trajectory",
         )
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("daemon", type=Path)
+    parser.add_argument("model", type=Path)
+    parser.add_argument(
+        "--backend-defaults",
+        action="store_true",
+        help="diagnose the backend defaults instead of the archive configuration",
+    )
+    args = parser.parse_args()
+    check(digest(args.model) == SHA, "unexpected GGUF")
+    print(json.dumps(compare(args.daemon, args.model, args.backend_defaults), indent=2))
 
 
 if __name__ == "__main__":
