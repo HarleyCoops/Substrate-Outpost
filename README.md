@@ -1,10 +1,42 @@
 # Substrate Outpost
 
-**Deploy an open-weight agent on one GPU and observe the computation behind its decisions.**
+**Can an agent learn from a mistake it already knows how to correct?**
 
-Outpost runs the complete quantized **INTELLECT-4 284B** model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented machine. The harness calls a local CUDA service. A separate controller ties each tool call to the model predictions that produced it, the result the agent received and what it tried next.
+Outpost runs the complete quantized **INTELLECT-4 284B** model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented GPU host. The harness calls a local CUDA service. A separate controller links each tool call to the predictions that produced it, the result the agent received and what it tried next.
 
-[**Run the pilot**](#reproduce-the-bfcl-pilot) · [**Deploy an Outpost**](#operator-quick-start) · [Watch inference](#live-numerical-observation) · [Hardware](#hardware-requirements) · [Keep your traces](#recording-and-persistence) · [Examples](EXAMPLES.md)
+**Preserve the computation before you know what you need to learn from it.** The result may arrive long after the model predicted the decisive token. Outpost saves the activations while the agent works so we can return to that decision once we know the outcome. Our goal is to train on those experiences and test whether a correction survives a new session.
+
+[**Deploy an Outpost**](#operator-quick-start) · [GSM8K pilot](#five-right-answers-two-rejected-calls) · [Run BFCL](#reproduce-the-bfcl-pilot) · [Watch inference](#live-numerical-observation) · [Hardware](#hardware-requirements) · [Keep your traces](#recording-and-persistence) · [Examples](EXAMPLES.md)
+
+## Five right answers, two rejected calls
+
+On January 1, 2027, we ran the first five [GSM8K test questions](gsm8k.py) on one **RTX PRO 6000 Blackwell, 96 GB**. Each question started a fresh Prime Agent session. The controller kept the answer key and graded the final number independently.
+
+**All five answers were correct.** On question 3 the agent tried to run three Python statements in a single call. The harness required one expression and rejected the request before execution. The agent split the work into three calls and finished correctly. On question 5 it made the same mistake and recovered again. A final score alone would hide both recoveries.
+
+| What the pilot recorded | Result |
+| --- | ---: |
+| Proposals rejected by the harness | 2 |
+| Executed Python calls linked to results | 9 / 9 |
+| Generations with complete numerical records | 16 / 16 |
+| Newly computed positions, including prompt processing | 31,938 |
+| Predictions with full vocabulary logits and expert vectors from all 43 layers | 2,529 |
+| Private numerical archive | 186.99 GB |
+
+### The first token that changed
+
+On question 3, both versions of the Python argument began with `print(80000 * 150 // 100`. The first difference came at the closing parenthesis. We computed the probabilities of both alternatives from the saved vocabulary logits at that position.
+
+| Next token | Rejected attempt | First accepted retry |
+| --- | ---: | ---: |
+| Closing parenthesis followed by a newline, `)\n` | 70.22% | 0.17% |
+| Closing parenthesis alone, `)` | 23.74% | 95.24% |
+
+Layer 42 selected **expert 141** in both cases. Using its saved gate and up projections from the rejected attempt, we applied the [alternative sigmoid](docs/papers/sigmoid-shape-and-expert-allocation/Sigmoid%20Shape%20and%20Expert%20Allocation.pdf) after clamping. The change in the 2,048-channel SwiGLU vector measured **4.23% of its original norm** before the down projection. The two changes were nearly perpendicular. The cosine similarity between the sigmoid change and the change observed on retry was −0.097.
+
+That calculation used saved vectors. The running model stayed unchanged. The retry had additional feedback, so we still need a [controlled test](#test-a-correction-before-the-agent-sees-the-error) to learn whether changing the gate would change the call. These five questions test recording and recovery. They cannot establish benchmark accuracy or learning across sessions.
+
+**Try the same questions** on a [running worker](#operator-quick-start) with `./outpost gsm8k --offset 0 --count 5`. The [runner](gsm8k.py) verifies the test split and writes private grades after each question. Allow for [storage and checkpoint costs](OBSERVATIONS.md#full-capture-on-the-worker). Output length and retries affect the archive size.
 
 ## BFCL v3 pilot: what happens when a tool call fails?
 
@@ -32,7 +64,7 @@ On **January 1, 2027**, we ran the first five scenarios from the [Berkeley Funct
 
 ## Live numerical observation
 
-For each call, Outpost links two points in the model's execution: the prediction of the first token of the tool name and the first prediction after the tool result enters the conversation. The archive also preserves the predictions in between, including the arguments.
+For the BFCL comparison we chose two points in each call’s history. We located the prediction of the first token of the tool name and the first prediction after the result entered the conversation. The archive also preserves the predictions in between, including the arguments.
 
 [![Prime Agent sends the conversation to INTELLECT-4. The simulator returns a result or error to the agent. The CUDA recorder saves layer measurements at new positions and raw vectors and logits for predictions.](docs/observation-loop.svg)](docs/observation-loop.svg)
 
@@ -57,11 +89,11 @@ The inputs at the two points differ. Some calls also shared a response: 65 calls
 
 ## Failure Is All You Need
 
-**Can we prevent the first mistake without changing what the model already gets right?** A failed `cd` followed by a successful `cd` gives us two decisions from the same model. The weights stayed fixed. The second decision had one advantage: the agent had seen the error.
+**Can we prevent the first mistake without changing what the model already gets right?** A failed `cd` followed by a successful `cd` gives us two decisions from the same model. The weights stayed fixed. The second time, the agent had seen the error.
 
 Our [Failure Is All You Need](https://github.com/HarleyCoops/FailureIsAllYouNeed) research asks whether a small, reversible edit can change the first decision. The [conditional editing experiments in Substrate](https://github.com/HarleyCoops/Substrate/tree/main/11-conditional-weight-editing) show why we also need to test where an edit fires. An edit can repair the target and still activate on unrelated inputs.
 
-| Question | Status for this pilot |
+| Question | Status for the BFCL pilot |
 | --- | --- |
 | Can the complete model use tools while we record routes and activations? | Demonstrated on one H100. |
 | Can we connect an error, the feedback and the next action? | Demonstrated for all six errors. |
@@ -254,9 +286,11 @@ The original Blackwell worker and the H100 pilot each reported 64,206.70 MiB of 
 
 ## Recording and persistence
 
-The worker wrote the raw numerical archive to private storage. The controller confirmed a durable filesystem checkpoint before releasing the H100. **The compact exports do not contain the raw expert vectors or full logits.**
+For both pilots we confirmed a durable private filesystem checkpoint before releasing the GPU. **The compact exports omit raw expert vectors and full logits.** For your own runs, save the worker filesystem or use [dedicated observation volumes](OBSERVATIONS.md#dedicated-observation-volumes) before releasing the worker.
 
-For this pilot we read back all 161 Prime Traces documents and matched them byte for byte to the controller copies. We verified all 82 routing packets against the local database and the private Hugging Face revision. These checks cover the compact records. We did not restore and reread the entire 273.42 GB checkpoint.
+**GSM8K.** The controller synchronized 118 events to private Hugging Face and Prime Traces. The worker reported zero skipped batches across the 16 generations. The 186.99 GB figure counts numerical observation files, excluding the model and other checkpoint contents.
+
+**BFCL.** We read back all 161 Prime Traces documents and matched them byte for byte to the controller copies. We verified all 82 routing packets against the local database and the private Hugging Face revision. These checks cover the compact records. We did not restore and reread the entire 273.42 GB checkpoint.
 
 ### From tool calls to expert routes
 
@@ -365,7 +399,7 @@ In one [Blackwell test](#concurrent-sessions), four chats each asked Python to m
 
 ### Test a correction before the agent sees the error
 
-Start with the four same-tool retries. Separate simulator and harness errors from model mistakes. For each reproducible mistake, compare the failed call and retry at the first differing argument token. Inspect the weighted expert outputs, activation magnitudes and token probabilities there. Then replay the **original** state and prefix without revealing the later feedback. Compare a reversible intervention against the unedited model and a sham intervention.
+Start with the four same-tool retries in BFCL. Separate simulator and harness errors from model mistakes. For each reproducible mistake, compare the failed call and retry at the first differing argument token. Inspect the weighted expert outputs, activation magnitudes and token probabilities there. Then replay the **original** state and prefix without revealing the later feedback. Compare a reversible intervention against the unedited model and a sham intervention.
 
 Judge the simulator’s final state independently. Report prevented errors, failures on unseen variants and regressions on tasks the unedited agent solved. A successful retry in the original conversation is evidence of recovery after feedback, not evidence that an edit worked.
 
@@ -373,9 +407,14 @@ Judge the simulator’s final state independently. Report prevented errors, fail
 
 ### How this could become an RL environment
 
-The next step is to identify a reproducible task, freeze the starting files and advertised tool definitions, and define a test for success before collecting new attempts. For a file-producing task, check the new file independently and compare it with the initial workspace. A tool returning successfully is only one observation. Keep held-out tasks separate from examples used to design the grader.
+**How many times should an agent have to learn the same rule?** The [GSM8K pilot](#five-right-answers-two-rejected-calls) gives us a test. Can feedback on one problem reduce rejected calls on later problems without reducing the number of correct answers?
 
-A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) can package those inputs and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Keep the private observations in [Prime Traces](https://docs.primeintellect.ai/traces/uploading). The current records have training disabled and supply no reward. Review them before using them to develop training examples.
+1. **Keep the history in order.** For each decision, link the model and engine versions, context available at the time, routing, activations and token probabilities to the proposed action. Attach the harness decision, tool result, retry and independent task grade as they arrive. Keep the initial mistake even when the retry succeeds.
+2. **Define the environment.** Freeze the starting files, tool definitions and grader. Let the policy choose a new action and execute it in that environment. Keep future feedback and answer keys out of the policy input. Score valid tool use, successful execution and task completion separately.
+3. **Test where the correction should live.** Compare the unchanged agent with clearer instructions, a retrieved memory and a reversible model edit. Use the recorded outcomes to train a policy that decides when to apply a correction. Give that policy only evidence available before the decision.
+4. **Test what lasts.** Start fresh sessions after intervening tasks. Carry forward only the change under test. Measure recurrence of the error, transfer to unseen examples and regressions on tasks the original agent solved. Roll back the change and repeat the controls.
+
+This is a proposed reinforcement learning experiment. A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) could package the tasks and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Our [Prime Traces exports](RECORDING.md#prime-traces) have training disabled and supply no reward. The private numerical archive stays separate. Recording an experience leaves the model weights unchanged.
 
 **One GPU covers the Outpost inference experiment.** The model, agent and tools share the rented host. A separate controller collects and publishes evidence. [Model Factory](https://docs.primeintellect.ai/model-factory/overview) provides the training and evaluation services. Its [starter RL configuration](https://docs.primeintellect.ai/hosted-training/getting-started) allocates a trainer GPU and an inference GPU. We have not trained this quantized 284B model on one card.
 
