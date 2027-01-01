@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="372" viewBox="0 0 960 372" role="img" aria-labelledby="title description">
+  <title id="title">Expert overlap from tool choice to feedback</title>
+  <desc id="description">Each mark is one call. Across 40 learned layers, the mean fraction of routed memberships retained was 14.22% for 59 successful calls and 14.03% for six errors. The error points lie within the range of the successful calls. Stacked marks share a value.</desc>
+  <rect width="960" height="372" rx="16" fill="#0a1422"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f4f8ff">
+    <text x="32" y="44" font-size="24" font-weight="bold">Expert overlap from call to feedback</text>
+    <text x="920" y="43" fill="#b2c5dc" font-size="18" text-anchor="end">One mark per call</text>
+    <path d="M32 68H928" stroke="#354960"/>
+    <g font-size="18" fill="#b2c5dc" text-anchor="middle">
+      <path d="M212 88V282" stroke="#30455d"/><text x="212" y="310">0%</text>
+      <path d="M351.2 88V282" stroke="#30455d"/><text x="351.2" y="310">5%</text>
+      <path d="M490.4 88V282" stroke="#30455d"/><text x="490.4" y="310">10%</text>
+      <path d="M629.6 88V282" stroke="#30455d"/><text x="629.6" y="310">15%</text>
+      <path d="M768.8 88V282" stroke="#30455d"/><text x="768.8" y="310">20%</text>
+      <path d="M908 88V282" stroke="#30455d"/><text x="908" y="310">25%</text>
+      <text x="560" y="347" font-size="19" fill="#d2e2f5">Share of 240 expert memberships retained per call</text>
+    </g>
+    <path d="M212 161H908M212 271H908" stroke="#4c657e"/>
+    <path d="M32 185H928" stroke="#26384c"/>
+    <g fill="#60e5bd">
+      <text x="32" y="125" font-size="22" font-weight="bold">Success · 59</text>
+      <text x="32" y="155" fill="#d2e2f5" font-size="19">Mean 14.22%</text>
+      <circle cx="432.4" cy="149" r="4.9"/>
+      <circle cx="432.4" cy="137" r="4.9"/>
+      <circle cx="444" cy="149" r="4.9"/>
+      <circle cx="455.6" cy="149" r="4.9"/>
+      <circle cx="455.6" cy="137" r="4.9"/>
+      <circle cx="467.2" cy="149" r="4.9"/>
+      <circle cx="467.2" cy="137" r="4.9"/>
+      <circle cx="478.8" cy="149" r="4.9"/>
+      <circle cx="490.4" cy="149" r="4.9"/>
+      <circle cx="490.4" cy="137" r="4.9"/>
+      <circle cx="490.4" cy="125" r="4.9"/>
+      <circle cx="490.4" cy="113" r="4.9"/>
+      <circle cx="513.6" cy="149" r="4.9"/>
+      <circle cx="525.2" cy="149" r="4.9"/>
+      <circle cx="525.2" cy="137" r="4.9"/>
+      <circle cx="525.2" cy="125" r="4.9"/>
+      <circle cx="525.2" cy="113" r="4.9"/>
+      <circle cx="536.8" cy="149" r="4.9"/>
+      <circle cx="536.8" cy="137" r="4.9"/>
+      <circle cx="548.4" cy="149" r="4.9"/>
+      <circle cx="560" cy="149" r="4.9"/>
+      <circle cx="560" cy="137" r="4.9"/>
+      <circle cx="560" cy="125" r="4.9"/>
+      <circle cx="571.6" cy="149" r="4.9"/>
+      <circle cx="571.6" cy="137" r="4.9"/>
+      <circle cx="583.2" cy="149" r="4.9"/>
+      <circle cx="583.2" cy="137" r="4.9"/>
+      <circle cx="583.2" cy="125" r="4.9"/>
+      <circle cx="594.8" cy="149" r="4.9"/>
+      <circle cx="594.8" cy="137" r="4.9"/>
+      <circle cx="594.8" cy="125" r="4.9"/>
+      <circle cx="606.4" cy="149" r="4.9"/>
+      <circle cx="618" cy="149" r="4.9"/>
+      <circle cx="629.6" cy="149" r="4.9"/>
+      <circle cx="629.6" cy="137" r="4.9"/>
+      <circle cx="641.2" cy="149" r="4.9"/>
+      <circle cx="641.2" cy="137" r="4.9"/>
+      <circle cx="641.2" cy="125" r="4.9"/>
+      <circle cx="641.2" cy="113" r="4.9"/>
+      <circle cx="652.8" cy="149" r="4.9"/>
+      <circle cx="652.8" cy="137" r="4.9"/>
+      <circle cx="652.8" cy="125" r="4.9"/>
+      <circle cx="652.8" cy="113" r="4.9"/>
+      <circle cx="652.8" cy="101" r="4.9"/>
+      <circle cx="676" cy="149" r="4.9"/>
+      <circle cx="687.6" cy="149" r="4.9"/>
+      <circle cx="687.6" cy="137" r="4.9"/>
+      <circle cx="687.6" cy="125" r="4.9"/>
+      <circle cx="699.2" cy="149" r="4.9"/>
+      <circle cx="710.8" cy="149" r="4.9"/>
+      <circle cx="722.4" cy="149" r="4.9"/>
+      <circle cx="734" cy="149" r="4.9"/>
+      <circle cx="757.2" cy="149" r="4.9"/>
+      <circle cx="792" cy="149" r="4.9"/>
+      <circle cx="815.2" cy="149" r="4.9"/>
+      <circle cx="826.8" cy="149" r="4.9"/>
+      <circle cx="826.8" cy="137" r="4.9"/>
+      <circle cx="838.4" cy="149" r="4.9"/>
+      <circle cx="896.4" cy="149" r="4.9"/>
+    </g>
+    <g fill="#ff9b96">
+      <text x="32" y="235" font-size="22" font-weight="bold">Error · 6</text>
+      <text x="32" y="265" fill="#d2e2f5" font-size="19">Mean 14.03%</text>
+      <path d="M502 253.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+      <path d="M548.4 253.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+      <path d="M571.6 253.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+      <path d="M629.6 253.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+      <path d="M629.6 241.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+      <path d="M734 253.2l5.8 5.8-5.8 5.8-5.8-5.8Z"/>
+    </g>
+  </g>
+</svg>

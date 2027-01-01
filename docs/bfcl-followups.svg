@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="352" viewBox="0 0 960 352" role="img" aria-labelledby="title description">
+  <title id="title">The next tool call after each of six simulator errors</title>
+  <desc id="description">Three cd calls and one cat call succeeded on retry with new arguments. The other two errors were followed by a different tool: cd to find and diff to cd. All six follow-up calls succeeded. Band width represents the number of calls.</desc>
+  <defs>
+    <linearGradient id="retry"><stop stop-color="#27b6ac"/><stop offset="1" stop-color="#60e5bd"/></linearGradient>
+    <linearGradient id="switch"><stop stop-color="#888fe8"/><stop offset="1" stop-color="#c2afff"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" stroke="#24364b" fill="none"/></pattern>
+  </defs>
+  <rect width="960" height="352" rx="16" fill="#0a1422"/>
+  <rect width="960" height="352" rx="16" fill="url(#grid)" opacity=".48"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold" letter-spacing="1.4">
+    <text x="36" y="45" fill="#ff9b96">FAILED CALL</text>
+    <text x="924" y="45" fill="#64e5c4" text-anchor="end">NEXT CALL · SUCCEEDED</text>
+    <path d="M211 39H613l-8-7m8 7-8 7" fill="none" stroke="#6d859f" stroke-width="2"/>
+  </g>
+  <!-- One call occupies 30 units vertically. The ordering keeps the bands separate. -->
+  <g fill="url(#switch)">
+    <path d="M182 78H778V108H182Z"/>
+    <path d="M182 226H778V256H182Z"/>
+  </g>
+  <g fill="url(#retry)">
+    <path d="M182 108C456 108 504 136 778 136V226C504 226 456 198 182 198Z"/>
+    <path d="M182 284H778V314H182Z"/>
+  </g>
+  <path stroke="#ff9b96" stroke-width="9" d="M178 78v120m0 28v30m0 28v30"/>
+  <path stroke="#94f9d7" stroke-width="9" d="M782 78v30m0 28v120m0 28v30"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="bold" fill="#071522" text-anchor="middle">
+    <text x="480" y="100">1 switched tools</text>
+    <text x="480" y="174" font-size="23">3 retried with new arguments</text>
+    <text x="480" y="248">1 switched tools</text>
+    <text x="480" y="306">1 retried with new arguments</text>
+  </g>
+  <g font-family="'DejaVu Sans Mono', monospace" font-size="25" fill="#f4f8ff">
+    <text x="36" y="146">cd</text><text x="36" y="249">diff</text><text x="36" y="307">cat</text>
+    <g text-anchor="end"><text x="924" y="101">find</text><text x="924" y="204">cd</text><text x="924" y="307">cat</text></g>
+    <g fill="#ffaea9" text-anchor="end"><text x="152" y="146">4</text><text x="152" y="249">1</text><text x="152" y="307">1</text></g>
+    <g fill="#94f9d7"><text x="808" y="101">1</text><text x="808" y="204">4</text><text x="808" y="307">1</text></g>
+  </g>
+</svg>

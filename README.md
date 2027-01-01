@@ -1,157 +1,157 @@
 # Substrate Outpost
 
-**Deploy an open-weight agent on one GPU. Follow a tool call from the model’s expert selections to the file it produced and the test it passed or failed.**
+**Deploy an open-weight agent on one GPU and observe the computation behind its decisions.**
 
-Outpost is the agent deployment platform for [Substrate](https://github.com/HarleyCoops/Substrate). Its self-contained runtime puts the quantized **INTELLECT-4 284B**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on a single rented GPU. We ran four concurrent chats on a **96 GB RTX PRO 6000 Blackwell** and traced BFCL sessions one at a time on an **80 GB H100**. The harness calls a local CUDA service, so inference stays on that machine even when a tool uses the network. A separate controller saves tool events and routing packets. Keep a private checkpoint of the worker to inspect its full numerical archive after release.
+Outpost runs the complete quantized **INTELLECT-4 284B** model, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and its tools on one rented machine. The harness calls a local CUDA service. A separate controller ties each tool call to the model predictions that produced it, the result the agent received and what it tried next.
 
-**[Deploy an Outpost](#operator-quick-start)** · **[Build the CUDA daemon](cuda/)** · **[Read a tool trace](#from-tool-calls-to-expert-routes)** · [Which model files Outpost loads](SETUP.md#model-files)
+[**Run the pilot**](#reproduce-the-bfcl-pilot) · [**Deploy an Outpost**](#operator-quick-start) · [Watch inference](#live-numerical-observation) · [Hardware](#hardware-requirements) · [Keep your traces](#recording-and-persistence) · [Examples](EXAMPLES.md)
 
-[Watch a BFCL tool decision](https://github.com/HarleyCoops/Substrate-Outpost/blob/native-live/BFCL.md) with the native Prime Agent harness and Outpost’s CUDA traces.
+## BFCL v3 pilot: what happens when a tool call fails?
+
+The simulated filesystem returned six errors. Four came from `cd`. In three of those cases, INTELLECT-4 immediately retried `cd` with different arguments. In the other, it used `find`. Outpost recorded which experts ran when the model chose each action and how the next prediction changed after feedback.
+
+[![Six failed calls and the next successful calls after feedback: three cd to cd, one cd to find, one diff to cd and one cat to cat.](docs/bfcl-followups.svg)](docs/bfcl-followups.svg)
+
+On **January 1, 2027**, we ran the first five scenarios from the [Berkeley Function Calling Leaderboard, v3 Multi-Turn Base](https://github.com/HarleyCoops/Substrate-Outpost/blob/85454ff103555f699a4b2077083f1d4c9a9b4592/BFCL.md) on one **NVIDIA H100 80 GB**. Prime Agent opened a separate session for each scenario. The model chose the tools and arguments. The simulator executed the calls and returned the results. The model never saw reference answers or future requests.
+
+| Pilot measurement | Result |
+| --- | ---: |
+| Scenarios completed | 5 / 5 |
+| User turns completed | 18 / 18 |
+| Model generations | 82 |
+| Sampled tokens | 6,942 |
+| Tool calls | 65 |
+| Simulator successes / errors | 59 / 6 |
+| Calls linked to feedback | 65 / 65 |
+| Newly computed positions | 24,172 |
+| Routed expert selections | 6,236,376 |
+| Numerical archive | 273.42 GB |
+| Skipped recording batches | 0 |
+
+**In all six cases, the next call in the same turn succeeded.** Four were retries of the same tool with new arguments. Two used a different tool. A successful call does not establish that the agent solved the task. We have not verified the final simulator states against the BFCL grader, so we report no benchmark score.
+
+## Live numerical observation
+
+For each call, Outpost links two points in the model's execution: the prediction of the first token of the tool name and the first prediction after the tool result enters the conversation. The archive also preserves the predictions in between, including the arguments.
+
+[![Prime Agent sends the conversation to INTELLECT-4. The simulator returns a result or error to the agent. The CUDA recorder saves layer measurements at new positions and raw vectors and logits for predictions.](docs/observation-loop.svg)](docs/observation-loop.svg)
+
+**Full capture is the default.** Each new position records six routed experts per layer across 43 layers. For each sampled prediction, the recorder saves the gate, up, SwiGLU, down and weighted outputs for those six experts and the shared expert. It also saves the residual stream, token log probability and all 129,280 vocabulary logits. Cached prefixes point back to the original computation. [Capture modes and storage costs](OBSERVATIONS.md#full-capture-on-the-worker)
+
+On a running `main` worker, use `./outpost watch --layer 42` in one terminal and send a chat request in another. The live display samples a rolling window. Use the [private archive](#recording-and-persistence) to inspect a complete generation.
+
+### Did failed calls take different routes?
+
+We compared the sets of six experts selected at those two points, one layer at a time. We excluded the three hash-routed layers. The **40 learned layers** give 240 memberships per call. An expert counts as retained only if the same layer selected it at both points, regardless of rank.
+
+[![Each mark represents one tool call. Mean overlap was 14.22% for 59 successes and 14.03% for six errors. The error observations fall within the range for successes.](docs/bfcl-overlap.svg)](docs/bfcl-overlap.svg)
+
+| Simulator result | Calls | Memberships retained | Mean overlap |
+| --- | ---: | ---: | ---: |
+| Success | 59 | 2,013 / 14,160 | 14.22% |
+| Error | 6 | 202 / 1,440 | 14.03% |
+
+All **2,600 layer comparisons** changed by at least one expert. That happened after successes as well as errors. The two groups had similar mean overlap, and all six errors fell within the range of the successes.
+
+The inputs at the two points differ. Some calls also shared a response: 65 calls mapped to 64 distinct post-feedback predictions. With only six errors, this comparison cannot tell us which experts caused a failure or whether feedback alone changed the routing. [Aggregate counts](docs/bfcl-overlap.csv) · [Measurement code](https://github.com/HarleyCoops/Substrate-Outpost/blob/85454ff103555f699a4b2077083f1d4c9a9b4592/bfcl_observe.py#L214-L229)
+
+## Failure Is All You Need
+
+**Can we prevent the first mistake without changing what the model already gets right?** A failed `cd` followed by a successful `cd` gives us two decisions from the same model. The weights stayed fixed. The second decision had one advantage: the agent had seen the error.
+
+Our [Failure Is All You Need](https://github.com/HarleyCoops/FailureIsAllYouNeed) research asks whether a small, reversible edit can change the first decision. The [conditional editing experiments in Substrate](https://github.com/HarleyCoops/Substrate/tree/main/11-conditional-weight-editing) show why we also need to test where an edit fires. An edit can repair the target and still activate on unrelated inputs.
+
+| Question | Status for this pilot |
+| --- | --- |
+| Can the complete model use tools while we record routes and activations? | Demonstrated on one H100. |
+| Can we connect an error, the feedback and the next action? | Demonstrated for all six errors. |
+| Which computation, if any, caused the first mistake? | Open. The trace identifies candidates, not causes. |
+| Can a targeted edit prevent the error? | Proposed: replay the original prefix with and without the edit. |
+| Does the edit transfer without regressions? | Proposed: grade held-out tasks and retest previously correct controls. |
 
 ## How Outpost and Substrate fit together
 
 | What to compare | [Substrate](https://github.com/HarleyCoops/Substrate) | Outpost |
 | --- | --- | --- |
-| What you can inspect | The calculation inside a selected expert | The actions an agent took while solving a task |
+| What you can inspect | The calculation inside a selected expert | How a prediction led to a tool call, feedback and another prediction |
 | Tested hardware | Raspberry Pi 5, 16 GB RAM and NVMe | One RTX PRO 6000 Blackwell (96 GB) or one H100 (80 GB) |
 | Weight layout | A page-aligned SUBI4ST store for on-demand reads | The corresponding quantized GGUF loaded on the GPU |
-| Example | [Follow an ARM64 dot product](https://github.com/HarleyCoops/Substrate#inside-expert-140) | [Match tool calls to tests](#can-we-trace-a-tool-call-all-the-way-to-its-test-result) |
+| Example | [Follow an ARM64 dot product](https://github.com/HarleyCoops/Substrate#inside-expert-140) | [Follow a tool error](#bfcl-v3-pilot-what-happens-when-a-tool-call-fails) |
 
 [**Open expert 140 in JSON Crack**](https://jsoncrack.com/editor?json=https://raw.githubusercontent.com/HarleyCoops/Substrate/main/kit/expert-140.json) · [Graph data](https://github.com/HarleyCoops/Substrate/blob/main/kit/expert-140.json) · [GPU graph hooks](cuda/patch_llama_gpu.py)
 
-The map follows a recorded Pi routing decision into the [handwritten assembly](https://github.com/HarleyCoops/Substrate/blob/d7404936387b4a117105084a2ae115309c1236fc/08-intellect4-pi5/engine/kernels_iq.S#L80-L118). Two `sdot` instructions accumulate 32 products and `addv` sums the four lanes. On Blackwell, [CUDA kernels](cuda/README.md) perform the model calculations. Outpost records which experts ran and links those selections to tool calls. The route packets alone cannot tell us what happened inside every expert.
-
-**Full capture is the default.** Watch a tool call with `./outpost watch --layer 42` while `./outpost gsm8k --count 5` runs in a second terminal. Outpost links the call to its result, token log probabilities, router scores and mixture weights. For each prediction it also keeps the six routed experts’ and shared expert’s gate, up, SwiGLU, down and weighted vectors at all 43 layers. [What gets recorded and how to keep it](OBSERVATIONS.md#full-capture-on-the-worker)
+The map follows a recorded Pi routing decision into the [handwritten assembly](https://github.com/HarleyCoops/Substrate/blob/d7404936387b4a117105084a2ae115309c1236fc/08-intellect4-pi5/engine/kernels_iq.S#L80-L118). Two `sdot` instructions accumulate 32 products and `addv` sums the four lanes. On Blackwell and H100, [CUDA kernels](cuda/README.md) perform the model calculations. Outpost records which experts ran and links those selections to tool calls. The route packets alone cannot tell us what happened inside every expert.
 
 **Why the calibration matters here.** The GPU and Pi use the same quantized weights. To tell which compression errors would matter most, we required input statistics for the gate, up and down matrices of every routed expert. The first six passes missed 14. Cree dictionary Q&A filled four gaps, a Dakota lexicon filled one and a nine-day-old Math-To-Manim script about hypergraph edge coloring filled one more. A mixed corpus covered the last eight. [See the 11,008-expert audit](https://github.com/HarleyCoops/Substrate/blob/main/INTELLECT4-NOTES.md#which-experts-did-the-probes-reach).
-
-**Beyond Prime Agent and INTELLECT-4.** We want to let users choose the harness and the model independently. Adapters for Hermes, Pi, OMP or Codex would need to preserve session IDs, tool calls, results and their links to model generations. Another mixture-of-experts model would need a compatible inference backend, a description of its routing rules and a reference run to verify the trace. These ports are future work.
-
-[Run evidence](#what-did-the-agent-actually-produce) · [Reproduce the Wow! signal experiment](cuda/#repeat-the-comparison) · [Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Examples](EXAMPLES.md) · [Release notes](CHANGELOG.md)
-
-## Can we trace a tool call all the way to its test result?
-
-In the [first seven MBPP validation tasks](https://github.com/HarleyCoops/Substrate-Outpost/blob/0b5307c10cf6ab063006f0f3f018275ac30248e5/MBPP.md), INTELLECT-4 wrote Python that passed all 21 assertions on its first submissions. We matched all 20 tool calls and results to expert routing and recorded 87,548 forward positions. This pilot covers the recording path. Measuring self-repair requires failures.
-
-## What did the agent actually produce?
-
-On December 31, 2026, we asked the native Prime Agent harness to make a Math-To-Manim film on one RTX PRO 6000 Blackwell. **The agent produced no new video.** After 63 minutes and 48 seconds, it reached the generation limit. The artifacts directory was empty. All 19 MP4s in the workspace came from the downloaded repository.
-
-One example shows why provenance matters. The copy of *The Mix That Cannot Kill a Pole* matched the [November 22 MP4](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/assets/pole-survives-the-mix.mp4) byte for byte. Its [production notes](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/pole-survives-the-mix/README.md#L82-L89) credit a Claude Fable 5.2 operator session and the Mythos harness. INTELLECT-4 inspected the existing work.
-
-| Evidence | What we observed |
-| --- | --- |
-| Model | 54 generations, including three recovery passes |
-| Tool calls | 47 attempts. The harness flagged three unavailable tool names. Two other calls returned Python tracebacks despite reporting success. |
-| Dataset | 241 event records in the private Hugging Face dataset, grouped into 48 Verifiers v1 traces in Prime Traces |
-| Routing | Disabled on that worker. The run supplies a behavioral baseline only. |
-| Outcome | The old harness accepted a nonempty placeholder. No film passed an artifact check. No reward was assigned. |
-
-## From tool calls to expert routes
-
-New Outpost launches enable the CUDA route recorder before the first request. Every newly forwarded position contributes a 288-byte packet containing six expert IDs at each of 43 layers. That is **258 selections per position**. The recorder links the positions that predicted a tool call to its execution result and the generation that received the feedback. Cached positions point back to the original generation. The daemon flushes at the end of each generation.
-
-| Where to look | What you can inspect |
-| --- | --- |
-| Private controller archive | Prompt and response, tool arguments and results, tokens and routing packets |
-| Private worker archive | Raw and transformed router scores, mixture weights, token log probabilities, full vocabulary logits, expert activations, FFN output and residual vectors |
-| Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
-| Personal Prime Traces workspace | Redacted call timeline and errors, plus the same packet bytes and Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
-
-The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. We also verified packet samples from the live MBPP run on both services. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
-
-### How this could become an RL environment
-
-The next step is to identify a reproducible task, freeze the starting files and advertised tool definitions, and define a test for success before collecting new attempts. For a file-producing task, check the new file independently and compare it with the initial workspace. A tool returning successfully is only one observation. Keep held-out tasks separate from examples used to design the grader.
-
-A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) can package those inputs and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Keep the private observations in [Prime Traces](https://docs.primeintellect.ai/traces/uploading). The current records have training disabled and supply no reward. Review them before using them to develop training examples.
-
-**One GPU covers the Outpost inference experiment.** The model, agent and tools share the rented host. A separate controller collects and publishes evidence. [Model Factory](https://docs.primeintellect.ai/model-factory/overview) provides the training and evaluation services. Its [starter RL configuration](https://docs.primeintellect.ai/hosted-training/getting-started) allocates a trainer GPU and an inference GPU. We have not trained this quantized 284B model on one card.
-
-## Earlier Math-To-Manim experiments
-
-What does a viewer need to understand before an animation can explain a difficult idea? We gave [Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim) two film briefs and ran its Mythos pipeline in two independent Prime Intellect sandboxes. Each had its own copy of INTELLECT-4, Prime Agent 0.10.10 and a single RTX PRO 6000 Blackwell.
-
-**Run progress on 30 December 2026 at 22:25 UTC**
-
-| Film brief | Teaching goal | Latest verified output |
-| --- | --- | --- |
-| *The Tower of Twos* | Show in 3D why the slope of $e^x$ equals its height at every point. | Wrote the teaching plan (`01_intent.json`) and began mapping prerequisites. |
-| *Where the Poles May Live* | Explain why allowing extra poles at two disjoint sets of points leaves no extra pole allowed by both rules. | Wrote a map of **22 concepts and 34 links** (`02_knowledge_map.json`) and advanced to curriculum planning. |
-
-The second map connects a puzzle about two locked doors to a question about where a function can blow up. Each entry records why the concept matters and suggests a way to visualize it. That gives a teacher something concrete to review [before Mythos writes the curriculum and shot list](https://github.com/HarleyCoops/Math-To-Manim/blob/main/src/mythos/stages.py). Both films were still in planning at this check.
-
-Each experimental worker reported **four 49,152-token slots** and 93,085 MiB of GPU memory in use. Both verified the same 34,223 weight slices, used the [historical CUDA executable](cuda/#what-came-from-the-deployment) and offloaded all 44 layers including output. The [public launcher defaults](batches.py) remain four 8,192-token slots per GPU.
-
-## The model got the date wrong
-
-We gave the model a sentence to finish.
-
-> The Wow! signal was first detected on
-
-Both the deployed executable and our public build continued it the same way.
-
-> August **19**, 1977, by Ohio State University
-
-[Radio astronomer Jerry Ehman’s account](https://bigear.org/odisplays/ohscol/ohscol.htm) gives the date as **August 15, 1977**. That four-day error gives us a specific prediction to investigate.
-
-The third generated token was `511`, which decodes to `19`. At the step that predicted it, the final mixture-of-experts layer selected **164, 186, 252, 42, 184 and 62** out of 256 experts. We can read those six numbers directly from [position 10, layer 42 in the trace](cuda/#read-the-protocol). Across all 20 positions in this run, the two executables agreed on every one of the 5,160 recorded expert IDs.
-
-That tells us which experts participated. To learn whether one helped push the prediction toward “19” over “15”, the next experiment is to change one computation, replay the same prefix and measure how the two token scores move.
-
-**Try it yourself.** The [source release](cuda/) includes the original graph patch, a complete reconstructed C++ daemon, the pinned Blackwell build and [reference output](cuda/reference.txt). The original C++ file was empty in both archives. We compared the two executables with 12 layers on the GPU and the remaining weights memory-mapped on the host. The full-GPU workstation below ran the historical executable. Ordinary chat now records expert routes by default.
-
-## One model, four working sessions
-
-Outpost runs the quantized **284.33B-parameter INTELLECT-4**, [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.10) and each session’s files on the same rented machine. The [CUDA build](cuda/) targets the GPU in the rental, SM120 for the RTX PRO 6000 Blackwell or SM90 for the H100. The controller sends requests and retrieves results through Prime’s private gateway. No hosted inference API is involved.
-
-In one test, four chats each asked Python to multiply a different pair of numbers. The model called the tool, read its result and returned the correct answer with the right session label in all four chats. The two batches of four took about 28 seconds from CLI launch. [How batching works](#concurrent-sessions)
 
 [![The controller sends named requests through the Prime gateway. Prime Agent calls the resident INTELLECT-4 model and works with session files inside the sandbox.](docs/architecture.png)][architecture]
 
 [Open in Mermaid Ink][architecture] · [Diagram source](docs/architecture.mmd)
 
-### How a 284B model fits on one GPU
+## Reproduce the BFCL pilot
 
-[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF** on either GPU. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
-
-The manifest contains **11,008 routed experts**, 256 at each of 43 layers. All of them use the same two weight formats across three matrices. Each matrix holds 8,388,608 weights in 32,768 quantization blocks.
-
-| Routed projection | GGML type | Bytes per 256 weights | Bytes per matrix |
-| --- | --- | ---: | ---: |
-| Gate | `IQ1_S` | 50 | 1,638,400 |
-| Up | `IQ1_S` | 50 | 1,638,400 |
-| Down | `IQ2_XXS` | 66 | 2,162,688 |
-
-`IQ1_S` packs 256 weights into 50 bytes, or **1.5625 bits per weight** including scaling data. An 11-bit index picks a pattern of eight values from a [table of 2,048 patterns](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L1115-L1124). The [Pi kernel](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L35-L116) looks up the patterns, computes dot products with quantized input activations and applies the scale and shift. The down projection uses `IQ2_XXS` at **2.0625 bits per weight**.
-
-One routed expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared tensors and GGUF metadata add 8.02 GB, bringing the file to **63.23 GiB**. Leave additional VRAM for the KV cache and compute buffers. The [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L384-L429) include the scale and packed indices in those sizes.
-
-A token uses six routed experts per layer, plus one shared expert whose projections use `Q8_0`. That gives 258 routed selections per token. On the Pi, [the router](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/router.S#L489-L531) reads the type of each matrix and [the ARM64 dispatcher](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L245-L332) selects its dot-product kernel. Outpost runs the same quantized weights through CUDA kernels.
-
-The GPU worker loads one file: `intellect-4-i4-iq1s-q8.gguf`, 67,893,579,968 bytes, SHA-256 `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6`. Put that file at `final/intellect-4-i4-iq1s-q8.gguf` on the private weights volume. The controller reads the matching [SUBI4ST store](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) for the 34,223-slice manifest. The [BF16 GGUF archive](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) is the 568.84 GB calibration source. The worker rejects it, and it also rejects the Pi store as a substitute for the quantized GGUF. [Model file checks](SETUP.md#model-files).
-
-The original Blackwell worker and the H100 pilot each reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. The H100 also reported 536.56 MiB of host model buffers. With one slot and a 24,576-token context, the H100 used 71,313 of 81,559 MiB of VRAM at startup. These figures describe this configuration. More slots or a longer context can increase memory use.
-
-[Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
-
-[Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. The built-in recorder links the two by tool call ID and generation.
-
-## Chat over SSH
-
-In the **GPU sandbox shell**, run this from any directory.
+**Check the chart without a GPU.** From the root of `main`, use Python 3 to recompute the mean overlap from [the histogram](docs/bfcl-overlap.csv). Each row groups calls with the same number of retained memberships. The file contains no prompts, tool arguments or expert IDs.
 
 ```bash
-outpost chat
+python3 - <<'PY'
+import csv
+with open('docs/bfcl-overlap.csv', newline='') as source:
+    rows = list(csv.DictReader(source))
+for group in ('successful_calls', 'failed_calls'):
+    calls = sum(int(row[group]) for row in rows)
+    kept = sum(int(row[group]) * int(row['retained_memberships_of_240']) for row in rows)
+    print(group, calls, f'{kept / (240 * calls):.2%}')
+PY
 ```
 
-At `ssh>`, type a message and press Enter. Use `/paste` for multiple lines and finish with `/end` on a line by itself. Use `/status` to check the worker and `/exit` to return to the shell. Run `outpost chat` again to resume, or `outpost chat research` to open a different session.
+**Test the simulator adapter locally.** The BFCL harness lives on `native-live`, not `main`. These commands create a separate checkout of the documented harness and run its tests. They do not rent a worker or run inference.
 
-Chat sends each prompt through the worker's existing Prime Agent queue. The deployed worker controls which tools the agent can use. Chat shows the final answer and tool counts. If SSH drops during a request, reopen the same session to receive the pending answer. Ctrl-C detaches and leaves submitted work running.
+```bash
+git fetch origin native-live
+git worktree add --detach ../outpost-bfcl 85454ff103555f699a4b2077083f1d4c9a9b4592
+cd ../outpost-bfcl
+python3.13 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -B -m unittest -q test_bfcl
+```
 
-The [automatic recorder](RECORDING.md) includes SSH sessions. [Reviewed training exports](TRAJECTORIES.md) use a separate workflow. See [installation and backup](EXAMPLES.md#chat-inside-an-existing-sandbox) for older workers and the YOLO deployment.
+**Run a new experiment.** Follow the [pinned pilot guide](https://github.com/HarleyCoops/Substrate-Outpost/blob/85454ff103555f699a4b2077083f1d4c9a9b4592/BFCL.md#reproduce-the-pilot) for the task file, Berkeley simulator, H100 build, private profile and archive process. The pilot used one slot with a 24,576-token context. Keep the controller and archive process running until the final checkpoint is durable. GPU time and checkpoint storage cost money. A new run can produce different actions and counts.
 
-## Connect to a running Outpost
+Return to the `main` checkout for the standard deployment instructions below.
+
+## Operator quick start
+
+To launch a new worker, [set up the private runtime and credentials](SETUP.md). Check the network policy for your selected worker and tool profile. See the [security boundaries](SECURITY.md) before launching.
+
+```bash
+./outpost start                    # package + capacity check only
+./outpost start --rent-five-hours  # PAID: one 300-minute spot lease; keep this terminal open
+```
+
+In a second terminal on the same computer, wait for `ready`, then use the same name to continue a conversation. **Before stopping**, [save a private filesystem checkpoint or use dedicated observation volumes](OBSERVATIONS.md#full-capture-on-the-worker) if you need the raw tensors. `sync` alone saves the session, not the numerical archive.
+
+```bash
+./outpost status
+./outpost ask lab "Use python_repl once: print(open('artifacts/result.txt','w').write('orbit-42')). Then say saved."
+./outpost ask lab "Read artifacts/result.txt in python_repl and report its contents."
+./outpost fetch lab artifacts/result.txt
+./outpost sync lab
+./outpost stop   # releases the worker and its ephemeral disk
+```
+
+For a pinned public repository, run `./outpost clone lab OWNER/REPO FULL_HEAD_SHA`. The controller clones the public HEAD without credentials and imports a tracked-file snapshot into the sandbox. This is **not** a live Git remote inside the sandbox. A mismatch, link, unsafe path or existing `repo/` fails closed. Git metadata, submodules and Git LFS downloads are not transferred. Use `./outpost restore NEW_NAME /absolute/path/to/checkpoint.tgz` to restore a trusted checkpoint into a new workspace on an active lease.
+
+`ask`, `clone` and `restore` download a checksum-verified checkpoint on success. Files land under the private controller state directory, not in this checkout. Keep the printed paths. `ask NAME -` takes a plain prompt on stdin. Filenames and prompts may be private; never put secrets in a session.
+
+[Chat over SSH](#chat-over-ssh) · [Connect from a controller](#connect-to-a-running-outpost) · [Build the CUDA daemon](cuda/) · [Model files](SETUP.md#model-files) · [Release notes](CHANGELOG.md)
+
+### Scope of this build
+
+The official CLI executes approved `python_repl` operations: bounded integer arithmetic, small text reads, directory listings and literal text writes. The policy accepts one expression or the documented directory-listing form. It does not enable shell commands, package installation, arbitrary Python, direct Git pushes, or video rendering. A generated `.py` file is a candidate artifact, not evidence that a scene rendered. Use isolated review and validation before executing returned code. See [security boundaries](SECURITY.md).
+
+A controller failure or spot eviction can interrupt work. This is one lease, not an auto-renewing service. A five-hour wall clock includes provisioning and startup. The supervisor requests deletion on exit; the provider timeout is a second safeguard. There is no automatic paid retry.
+
+### Connect to a running Outpost
 
 From a Linux checkout with [Prime installed and authenticated](SETUP.md#connect-from-a-second-computer), run the following commands. Use the personal account that owns the sandbox.
 
@@ -166,18 +166,21 @@ The live test returned `391`, carried it into the next request and downloaded a 
 
 `outpost-live` selects one running personal worker by default. The default name is `substrate-outpost`. Use `./outpost-live --worker NAME status` for another lease, including `substrate-outpost-yolo`. It cannot rent or stop a GPU. Use `./outpost` on the original controller to [start or stop a lease](#operator-quick-start).
 
-## What persists?
+### Chat over SSH
 
-| State | Within the lease | After deletion |
-| --- | --- | --- |
-| Weights | Loaded once, shared across requests | Source volumes stay read-only |
-| Conversation | Prime Agent reopens the saved session with `--resume` | Restorable from a downloaded checkpoint |
-| Files | Per-session workspace with `repo/` and `artifacts/` | Included in checkpoints, or fetch individually |
-| Python variables, KV cache | Not preserved across CLI processes | Not saved |
+In the **GPU sandbox shell**, run this from any directory.
 
-The GPU worker stays up and dispatches independent sessions concurrently. Each chat turn starts a fresh official CLI process and reopens the named conversation. Disconnecting the chat client leaves submitted work on the host. The default Outpost worker allocates 8,192 tokens per session. When a previous turn is too large, the harness keeps the question and final reply if they fit. Full tool events remain on disk. Each request can make up to eight direct Python calls and sixteen total action attempts. No public socket or ingress URL is needed.
+```bash
+outpost chat
+```
 
-## Chat on the rented machine
+At `ssh>`, type a message and press Enter. Use `/paste` for multiple lines and finish with `/end` on a line by itself. Use `/status` to check the worker and `/exit` to return to the shell. Run `outpost chat` again to resume, or `outpost chat research` to open a different session.
+
+Chat sends each prompt through the worker's existing Prime Agent queue. The deployed worker controls which tools the agent can use. Chat shows the final answer and tool counts. If SSH drops during a request, reopen the same session to receive the pending answer. Ctrl-C detaches and leaves submitted work running.
+
+The [automatic recorder](RECORDING.md) includes SSH sessions. [Reviewed training exports](TRAJECTORIES.md) use a separate workflow. See [installation and backup](EXAMPLES.md#chat-inside-an-existing-sandbox) for older workers and the YOLO deployment.
+
+### Chat on the rented machine
 
 When the worker is ready, run this from a shell on the GPU host.
 
@@ -214,43 +217,80 @@ The equivalent command inside the sandbox is `./chat alberta --tools workspaceal
 
 The profile permits the configured public repository and reviewed anonymous read-only operations listed in [outpost_tools.py](outpost_tools.py). A server adding a new tool does not grant access. Keep private data out of these sessions. Run `./outpost network off` after use to block new outbound connections for the entire lease. Omit `--tools` for ordinary workspace chat.
 
-## Live interpretability and recovery
+## Hardware requirements
+
+| Tested configuration | Workload | Context per slot |
+| --- | --- | ---: |
+| 1 × H100, 80 GB (SM90) | BFCL pilot, one session at a time | 24,576 tokens |
+| 1 × RTX PRO 6000 Blackwell, 96 GB (SM120) | Standard worker, four slots | 8,192 tokens by default |
+
+Full numerical capture serializes sequences. The earlier [four-chat timing](#concurrent-sessions) describes a different configuration. Budget disk space separately from VRAM: the H100 pilot produced 273.42 GB of observations in 18 user turns.
+
+[CUDA build instructions](cuda/) · [Model files](SETUP.md#model-files) · [Storage settings](OBSERVATIONS.md#full-capture-on-the-worker)
+
+### How a 284B model fits on one GPU
+
+[Substrate](https://github.com/HarleyCoops/Substrate) stores quantized weights in the SUBI4ST format for demand-driven inference on a Raspberry Pi. Outpost loads the corresponding **67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF** on either GPU. The controller reads the SUBI4ST manifest. The GPU worker checks the GGUF’s SHA-256 and compares all 34,223 slices against that manifest before inference.
+
+The manifest contains **11,008 routed experts**, 256 at each of 43 layers. All of them use the same two weight formats across three matrices. Each matrix holds 8,388,608 weights in 32,768 quantization blocks.
+
+| Routed projection | GGML type | Bytes per 256 weights | Bytes per matrix |
+| --- | --- | ---: | ---: |
+| Gate | `IQ1_S` | 50 | 1,638,400 |
+| Up | `IQ1_S` | 50 | 1,638,400 |
+| Down | `IQ2_XXS` | 66 | 2,162,688 |
+
+`IQ1_S` packs 256 weights into 50 bytes, or **1.5625 bits per weight** including scaling data. An 11-bit index picks a pattern of eight values from a [table of 2,048 patterns](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L1115-L1124). The [Pi kernel](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L35-L116) looks up the patterns, computes dot products with quantized input activations and applies the scale and shift. The down projection uses `IQ2_XXS` at **2.0625 bits per weight**.
+
+One routed expert takes 5,439,488 bytes. The routed matrices total 59.88 GB. Shared tensors and GGUF metadata add 8.02 GB, bringing the file to **63.23 GiB**. Leave additional VRAM for the KV cache and compute buffers. The [GGML block layouts](https://github.com/ggml-org/llama.cpp/blob/165d8a2fefaffe02335ca2c98a225c6b1158b04a/ggml/src/ggml-common.h#L384-L429) include the scale and packed indices in those sizes.
+
+A token uses six routed experts per layer, plus one shared expert whose projections use `Q8_0`. That gives 258 routed selections per token. On the Pi, [the router](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/router.S#L489-L531) reads the type of each matrix and [the ARM64 dispatcher](https://github.com/HarleyCoops/Substrate/blob/main/08-intellect4-pi5/engine/kernels_iq.S#L245-L332) selects its dot-product kernel. Outpost runs the same quantized weights through CUDA kernels.
+
+The GPU worker loads one file: `intellect-4-i4-iq1s-q8.gguf`, 67,893,579,968 bytes, SHA-256 `7a2330e2df0c3d98a6315be7813d11bcd793e8f86d75f5a8c78824b2c3989ff6`. Put that file at `final/intellect-4-i4-iq1s-q8.gguf` on the private weights volume. The controller reads the matching [SUBI4ST store](https://huggingface.co/HarleyCooper/INTELLECT-4-Substrate-Store) for the 34,223-slice manifest. The [BF16 GGUF archive](https://huggingface.co/HarleyCooper/INTELLECT-4-BF16-GGUF) is the 568.84 GB calibration source. The worker rejects it, and it also rejects the Pi store as a substitute for the quantized GGUF. [Model file checks](SETUP.md#model-files).
+
+The original Blackwell worker and the H100 pilot each reported 64,206.70 MiB of CUDA model buffers and 44/44 layers offloaded, counting the 43 model layers plus the output layer. The H100 also reported 536.56 MiB of host model buffers. With one slot and a 24,576-token context, the H100 used 71,313 of 81,559 MiB of VRAM at startup. These figures describe this configuration. More slots or a longer context can increase memory use.
+
+[Hardware and dependencies](SETUP.md) · [Inspect the placement checks](engine.py)
+
+## Recording and persistence
+
+The worker wrote the raw numerical archive to private storage. The controller confirmed a durable filesystem checkpoint before releasing the H100. **The compact exports do not contain the raw expert vectors or full logits.**
+
+For this pilot we read back all 161 Prime Traces documents and matched them byte for byte to the controller copies. We verified all 82 routing packets against the local database and the private Hugging Face revision. These checks cover the compact records. We did not restore and reread the entire 273.42 GB checkpoint.
+
+### From tool calls to expert routes
+
+New Outpost launches enable the CUDA route recorder before the first request. Every newly forwarded position contributes a 288-byte packet containing six expert IDs at each of 43 layers. That is **258 selections per position**. The recorder links the positions that predicted a tool call to its execution result and the generation that received the feedback. Cached positions point back to the original generation. The daemon flushes at the end of each generation.
+
+| Where to look | What you can inspect |
+| --- | --- |
+| Private controller archive | Prompt and response, tool arguments and results, tokens and routing packets |
+| Private worker archive | Raw and transformed router scores, mixture weights, token log probabilities, full vocabulary logits, expert activations, FFN output and residual vectors |
+| Private Hugging Face dataset | Pseudonymous events, outcome links, generation IDs and binary routing packets |
+| Personal Prime Traces workspace | Redacted call timeline and errors, plus embedded routing packets and the Hugging Face revision in the `info.outpost` field of a Verifiers v1 trace |
+
+The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and reads a layer at a specific position. We tested the JSONL round trip locally with **824,310 selections** from separate Blackwell qualification files. We also verified packet samples from the live MBPP run on both services. Expert selections tell us which experts ran. Testing whether an expert changed the answer requires a controlled intervention.
+
+[Collect agent trajectories](TRAJECTORIES.md) to study tool calls and failures across sessions. These records hold conversations and actions. The [CUDA trace](cuda/) records expert choices inside the model. The built-in recorder links the two by tool call ID and generation.
+
+### What persists?
+
+| State | Within the lease | After deletion |
+| --- | --- | --- |
+| Weights | Loaded once, shared across requests | Source volumes stay read-only |
+| Conversation | Prime Agent reopens the saved session with `--resume` | Restorable from a downloaded checkpoint |
+| Files | Per-session workspace with `repo/` and `artifacts/` | Included in checkpoints, or fetch individually |
+| Python variables, KV cache | Not preserved across CLI processes | Not saved |
+
+The GPU worker stays up and dispatches independent sessions concurrently. Each chat turn starts a fresh official CLI process and reopens the named conversation. Disconnecting the chat client leaves submitted work on the host. The default Outpost worker allocates 8,192 tokens per session. When a previous turn is too large, the harness keeps the question and final reply if they fit. Full tool events remain on disk. Each request can make up to eight direct Python calls and sixteen total action attempts. No public socket or ingress URL is needed.
+
+### Live interpretability and recovery
 
 [Prime Traces support](RECORDING.md#prime-traces) links each observation to the private Hugging Face revision. Outpost preserves selected expert IDs in a Verifiers v1 JSONL extension so the same packet can be inspected from either service. Enable it once with `"prime_traces": true` in the controller profile.
 
 [Expert tracing starts with inference](RECORDING.md#live-interpretability). The private numerical archive uses the worker disk by default. Preserve a private filesystem checkpoint before releasing the worker, or use dedicated observation volumes. The event collector synchronizes compact tool and routing records independently. A zero in the legacy `score_positions` field counts separate score files. See `observation-status.json` for full capture coverage.
 
 Every paid launch starts a collector on the controller. It saves visible responses, tool calls, results, retries and failures while the agent works. Set `trace_repo` once to sync private **live** events, the **routing** index and binary route packets to Hugging Face. Use `./outpost status` to check the last upload. Outpost saves recovery archives during the lease and attempts a final checkpoint for each session before GPU release. [Configuration, privacy and restore instructions](RECORDING.md)
-
-## Operator quick start
-
-To launch a new worker, [set up the private runtime and credentials](SETUP.md). Check the network policy for your selected worker and tool profile. See the [security boundaries](SECURITY.md) before launching.
-
-```bash
-./outpost start                    # package + capacity check only
-./outpost start --rent-five-hours  # PAID: one 300-minute spot lease; keep this terminal open
-```
-
-In a second terminal on the same computer, wait for `ready`, then use the same name to continue a conversation.
-
-```bash
-./outpost status
-./outpost ask lab "Use python_repl once: print(open('artifacts/result.txt','w').write('orbit-42')). Then say saved."
-./outpost ask lab "Read artifacts/result.txt in python_repl and report its contents."
-./outpost fetch lab artifacts/result.txt
-./outpost sync lab
-./outpost stop
-```
-
-For a pinned public repository, run `./outpost clone lab OWNER/REPO FULL_HEAD_SHA`. The controller clones the public HEAD without credentials and imports a tracked-file snapshot into the sandbox. This is **not** a live Git remote inside the sandbox. A mismatch, link, unsafe path or existing `repo/` fails closed. Git metadata, submodules and Git LFS downloads are not transferred. Use `./outpost restore NEW_NAME /absolute/path/to/checkpoint.tgz` to restore a trusted checkpoint into a new workspace on an active lease.
-
-`ask`, `clone` and `restore` download a checksum-verified checkpoint on success. Files land under the private controller state directory, not in this checkout. Keep the printed paths. `ask NAME -` takes a plain prompt on stdin. Filenames and prompts may be private; never put secrets in a session.
-
-## Scope of this build
-
-The official CLI executes approved `python_repl` operations: bounded integer arithmetic, small text reads, directory listings and literal text writes. The policy accepts one expression or the documented directory-listing form. It does not enable shell commands, package installation, arbitrary Python, direct Git pushes, or video rendering. A generated `.py` file is a candidate artifact, not evidence that a scene rendered. Use isolated review and validation before executing returned code. See [security boundaries](SECURITY.md).
-
-A controller failure or spot eviction can interrupt work. This is one lease, not an auto-renewing service. A five-hour wall clock includes provisioning and startup. The supervisor requests deletion on exit; the provider timeout is a second safeguard. There is no automatic paid retry.
 
 ## Development
 
@@ -261,5 +301,82 @@ python3 -m venv .venv
 ```
 
 Normal tests never rent hardware. The opt-in CLI integration test needs a matching offline runtime and a private recorded action. It runs the real kernel in a loopback-only namespace and verifies a new CLI process recovers the prior turn. It is a session transport test, not a model benchmark. The [daemon source and build](cuda/) are public. Supply your own weights and runtime binaries. Keep private mounts and conversation traces out of Git.
+
+## Earlier experiments
+
+[MBPP: Python tests](#can-we-trace-a-tool-call-all-the-way-to-its-test-result) · [Math-To-Manim: artifact checks](#what-did-the-agent-actually-produce) · [Wow! signal: a wrong date](#the-model-got-the-date-wrong)
+
+### Can we trace a tool call all the way to its test result?
+
+In the [first seven MBPP validation tasks](https://github.com/HarleyCoops/Substrate-Outpost/blob/0b5307c10cf6ab063006f0f3f018275ac30248e5/MBPP.md), INTELLECT-4 wrote Python that passed all 21 assertions on its first submissions. We matched all 20 tool calls and results to expert routing and recorded 87,548 forward positions. Those seven submissions gave us no failed test to study. The [BFCL pilot](#bfcl-v3-pilot-what-happens-when-a-tool-call-fails) later gave us tool errors and retries, a different kind of failure.
+
+### What did the agent actually produce?
+
+On December 31, 2026, we asked the native Prime Agent harness to make a Math-To-Manim film on one RTX PRO 6000 Blackwell. **The agent produced no new video.** After 63 minutes and 48 seconds, it reached the generation limit. The artifacts directory was empty. All 19 MP4s in the workspace came from the downloaded repository.
+
+One example shows why provenance matters. The copy of *The Mix That Cannot Kill a Pole* matched the [November 22 MP4](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/assets/pole-survives-the-mix.mp4) byte for byte. Its [production notes](https://github.com/HarleyCoops/Math-To-Manim/blob/166d03348a9da0dca3479ab18cdc4c8885f59554/docs/showcase/pole-survives-the-mix/README.md#L82-L89) credit a Claude Fable 5.2 operator session and the Mythos harness. INTELLECT-4 inspected the existing work.
+
+| Evidence | What we observed |
+| --- | --- |
+| Model | 54 generations, including three recovery passes |
+| Tool calls | 47 attempts. The harness flagged three unavailable tool names. Two other calls returned Python tracebacks despite reporting success. |
+| Dataset | 241 event records in the private Hugging Face dataset, grouped into 48 Verifiers v1 traces in Prime Traces |
+| Routing | Disabled on that worker. The run supplies a behavioral baseline only. |
+| Outcome | The old harness accepted a nonempty placeholder. No film passed an artifact check. No reward was assigned. |
+
+### Earlier Math-To-Manim experiments
+
+What does a viewer need to understand before an animation can explain a difficult idea? We gave [Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim) two film briefs and ran its Mythos pipeline in two independent Prime Intellect sandboxes. Each had its own copy of INTELLECT-4, Prime Agent 0.10.10 and a single RTX PRO 6000 Blackwell.
+
+**Run progress on 30 December 2026 at 22:25 UTC**
+
+| Film brief | Teaching goal | Latest verified output |
+| --- | --- | --- |
+| *The Tower of Twos* | Show in 3D why the slope of $e^x$ equals its height at every point. | Wrote the teaching plan (`01_intent.json`) and began mapping prerequisites. |
+| *Where the Poles May Live* | Explain why allowing extra poles at two disjoint sets of points leaves no extra pole allowed by both rules. | Wrote a map of **22 concepts and 34 links** (`02_knowledge_map.json`) and advanced to curriculum planning. |
+
+The second map connects a puzzle about two locked doors to a question about where a function can blow up. Each entry records why the concept matters and suggests a way to visualize it. That gives a teacher something concrete to review [before Mythos writes the curriculum and shot list](https://github.com/HarleyCoops/Math-To-Manim/blob/main/src/mythos/stages.py). Both films were still in planning at this check.
+
+Each experimental worker reported **four 49,152-token slots** and 93,085 MiB of GPU memory in use. Both verified the same 34,223 weight slices, used the [historical CUDA executable](cuda/#what-came-from-the-deployment) and offloaded all 44 layers including output. The [public launcher defaults](batches.py) remain four 8,192-token slots per GPU.
+
+### The model got the date wrong
+
+We gave the model a sentence to finish.
+
+> The Wow! signal was first detected on
+
+Both the deployed executable and our public build continued it the same way.
+
+> August **19**, 1977, by Ohio State University
+
+[Radio astronomer Jerry Ehman’s account](https://bigear.org/odisplays/ohscol/ohscol.htm) gives the date as **August 15, 1977**. That four-day error gives us a specific prediction to investigate.
+
+The third generated token was `511`, which decodes to `19`. At the step that predicted it, the final mixture-of-experts layer selected **164, 186, 252, 42, 184 and 62** out of 256 experts. We can read those six numbers directly from [position 10, layer 42 in the trace](cuda/#read-the-protocol). Across all 20 positions in this run, the two executables agreed on every one of the 5,160 recorded expert IDs.
+
+That tells us which experts participated. To learn whether one helped push the prediction toward “19” over “15”, the next experiment is to change one computation, replay the same prefix and measure how the two token scores move.
+
+**Try it yourself.** The [source release](cuda/) includes the original graph patch, a complete reconstructed C++ daemon, the pinned Blackwell build and [reference output](cuda/reference.txt). The original C++ file was empty in both archives. We compared the two executables with 12 layers on the GPU and the remaining weights memory-mapped on the host. The original full-GPU workstation ran the historical executable. New deployments use the instrumented build by default.
+
+### One model, four working sessions
+
+In one [Blackwell test](#concurrent-sessions), four chats each asked Python to multiply a different pair of numbers. The model called the tool, read its result and returned the correct answer with the right session label in all four chats. The two batches of four took about 28 seconds from CLI launch. [How batching works](#concurrent-sessions)
+
+## Research roadmap
+
+### Test a correction before the agent sees the error
+
+Start with the four same-tool retries. Separate simulator and harness errors from model mistakes. For each reproducible mistake, compare the failed call and retry at the first differing argument token. Inspect the weighted expert outputs, activation magnitudes and token probabilities there. Then replay the **original** state and prefix without revealing the later feedback. Compare a reversible intervention against the unedited model and a sham intervention.
+
+Judge the simulator’s final state independently. Report prevented errors, failures on unseen variants and regressions on tasks the unedited agent solved. A successful retry in the original conversation is evidence of recovery after feedback, not evidence that an edit worked.
+
+**Beyond Prime Agent and INTELLECT-4.** We want to let users choose the harness and the model independently. Adapters for Hermes, Pi, OMP or Codex would need to preserve session IDs, tool calls, results and their links to model generations. Another mixture-of-experts model would need a compatible inference backend, a description of its routing rules and a reference run to verify the trace. These ports are future work.
+
+### How this could become an RL environment
+
+The next step is to identify a reproducible task, freeze the starting files and advertised tool definitions, and define a test for success before collecting new attempts. For a file-producing task, check the new file independently and compare it with the initial workspace. A tool returning successfully is only one observation. Keep held-out tasks separate from examples used to design the grader.
+
+A [Verifiers taskset](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/tasksets.md) can package those inputs and checks for the [Environments Hub](https://docs.primeintellect.ai/tutorials-environments/create). Keep the private observations in [Prime Traces](https://docs.primeintellect.ai/traces/uploading). The current records have training disabled and supply no reward. Review them before using them to develop training examples.
+
+**One GPU covers the Outpost inference experiment.** The model, agent and tools share the rented host. A separate controller collects and publishes evidence. [Model Factory](https://docs.primeintellect.ai/model-factory/overview) provides the training and evaluation services. Its [starter RL configuration](https://docs.primeintellect.ai/hosted-training/getting-started) allocates a trainer GPU and an inference GPU. We have not trained this quantized 284B model on one card.
 
 [architecture]: https://mermaid.ink/img/pako:eNptVMtu2zAQ_BWCuaSAhfghPyAEAVwnKQoojV-pC1Q9rMSVTJgiXVJOYiT5rt77ZaVEWbGD8iBRy5nZWXKpF5oohjSgnudFMlEy5VkQSUKKNeYYkBgMNp_fQXOIBZoKQUiqZHELORf7gEQ05DFqKLiSZAHSRNSBBJc4UULpEnPWGw06Q3ZYQ5ZhCDGKz5BsMq12klWotBoH1FbzHPR-ic_Fu1DH7w37PQdJhXpK1qCL2hfjkGnIp8AYl1lAul0X1yA3iy0kVdD3I1kV3bBJOHe4yXlEJ7Y2rYRAfRnriyu1K7bKFMdzT_BHjOgnxzG72ObcrsmX6cPPiE41f4QCiX3nSAxIFqtn8vcPmS9_kOn8ngza7XZEfzlyOWY26b1TJk9Kb-rEc_y9Qxuyz917tnKMz6s0Vn6coXTWbjWatd0wlaAxJ-g7i17sYlPo0tbk4XpcEb5-W96E4c1k6fkn8FUpvi_W9jDnN9Owwi6sZnm6KbctcIKekUvPu3q1GRwkoq9kfOT0sBwqtY3tUZfrd_9ZXyolSAJCmBKxqptEsvpYDjBXdWYLeYJ9iZw5QCLAmGtM7YTbHSmNiuAMfWRp2rKVqw0GVQdCr5VUnXTW6XdZv_uB7ra_prtebOh9f-iPoKF3ex1_-IHOZYoaZYK1AuunPsaNQns0ZIPRQaE98MFvHynYMp3949i4NWutal_H8bv3ZHUbFnuBZQ8e3HfTYQpNbvBjlmDj3t0hSVs0R50DZzR4odVVt3-E8urTt7d_QJJL2g?type=png&bgColor=ffffff&width=1640

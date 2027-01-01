@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="504" viewBox="0 0 960 504" role="img" aria-labelledby="title description">
+  <title id="title">How Outpost links a tool call to the next prediction</title>
+  <desc id="description">Prime Agent sends a request and history to the resident model. The BFCL simulator executes the model's call and returns a result or error through Prime Agent. The recorder observes every new forward position and saves additional tensors and logits for sampled predictions. The two comparison points are the first tool-name token and the first prediction after feedback.</desc>
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" stroke="#24364b" fill="none"/></pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#8da6c4"/></marker>
+  </defs>
+  <rect width="960" height="504" rx="16" fill="#0a1422"/>
+  <rect width="960" height="504" rx="16" fill="url(#grid)" opacity=".48"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f4f8ff">
+    <g font-size="17" font-weight="bold" letter-spacing="1.4">
+      <text x="32" y="42" fill="#a9bdd4">AGENT LOOP</text>
+      <text x="928" y="42" text-anchor="end" fill="#a9bdd4">BFCL PILOT  /  ONE H100</text>
+    </g>
+    <g stroke="#8da6c4" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+      <path d="M268 120H344"/><path d="M616 120H692"/>
+      <path d="M810 172V215Q810 222 803 222H157Q150 222 150 215V175"/>
+    </g>
+    <g stroke-width="1.7">
+      <rect x="32" y="68" width="236" height="104" rx="10" fill="#0e2d3f" stroke="#4fc6e7"/>
+      <rect x="348" y="68" width="268" height="104" rx="10" fill="#11322f" stroke="#60e5bd"/>
+      <rect x="696" y="68" width="232" height="104" rx="10" fill="#27234a" stroke="#b3a7ff"/>
+      <rect x="311" y="200" width="338" height="44" rx="22" fill="#18283c" stroke="#48627e"/>
+    </g>
+    <g text-anchor="middle">
+      <g font-size="25" font-weight="bold">
+        <text x="150" y="112">Prime Agent</text><text x="482" y="112">INTELLECT-4</text><text x="812" y="112">BFCL simulator</text>
+      </g>
+      <g font-size="20" fill="#d1deed">
+        <text x="150" y="145">Request + history</text><text x="482" y="145">Predicts a tool call</text><text x="812" y="145">Executes the call</text>
+        <text x="480" y="229">Result or error joins the history</text>
+      </g>
+    </g>
+    <path d="M32 271H928" stroke="#354960"/>
+    <text x="32" y="309" fill="#a9bdd4" font-size="17" font-weight="bold" letter-spacing="1.4">CUDA RECORDER  /  43 LAYERS</text>
+    <path d="M464 332V473" stroke="#354960"/>
+    <g font-size="23" font-weight="bold">
+      <text x="32" y="356" fill="#60e5bd">Each new forward position</text>
+      <text x="496" y="356" fill="#74d4ed">Each sampled prediction adds</text>
+    </g>
+    <g font-size="20" fill="#e2ebf5">
+      <text x="32" y="394">Six routed experts per layer + weights</text>
+      <text x="32" y="427">Router scores on 40 learned layers</text>
+      <text x="32" y="460">Feed-forward output and residuals</text>
+      <text x="496" y="394">Gate, up, SwiGLU and down vectors</text>
+      <text x="496" y="427">Weighted outputs, including shared expert</text>
+      <text x="496" y="460">Log probability and all 129,280 logits</text>
+    </g>
+  </g>
+</svg>
