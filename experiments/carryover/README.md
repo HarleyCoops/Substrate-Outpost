@@ -4,7 +4,7 @@ In the [first GSM8K pilot](../../README.md#five-right-answers-two-rejected-calls
 
 ## Interim results
 
-**January 1, 2027 · 22:00 UTC · 1 of 4 pairs verified.** On question 5, the rule session made a valid first call. The standard session repeated the original single-expression error, then recovered. Both answered correctly and executed three Python calls. The rule session generated 1,165 more tokens despite needing one fewer generation.
+**January 1, 2027 · 22:43 UTC · 1 of 4 pairs completed.** On question 5, the rule session made a valid first call. The standard session repeated the original single-expression error, then recovered. Both answered correctly and executed three Python calls. The rule session generated 1,165 more tokens despite needing one fewer generation.
 
 | Question | Prompt | First proposal | Rejections (single-expression / total) | Executed calls | Execution errors | Final answer | Generations | Sampled tokens |
 | --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
@@ -13,7 +13,23 @@ In the [first GSM8K pilot](../../README.md#five-right-answers-two-rejected-calls
 
 Question 5 was a known recurrence in the original pilot. This pair shows how the two prompts performed on that case. Transfer to new questions and persistence without the rule remain open.
 
-We checked the prompt conditions, proposal order, tool receipts and final responses in the worker records. We graded the final integers against the [pinned GSM8K split](../../gsm8k.py). The full recorder reported nine completed batches, 2,313 vocabulary rows and 99,459 prediction-layer records (2,313 × 43), with zero skipped batches. These interim figures precede the controller’s final report and checkpoint audit.
+### Trial 3 ended without an answer
+
+The standard session on question 6 reached the 1,536-token limit three times. The harness rejected all three generations. No tool executed and the session ended in error. The [runner](pilot.py) stops on an incomplete session. The rule session for question 6 and both sessions for questions 3 and 7 had not started at this check.
+
+Of the eight planned sessions, two finished, one ended without a grade and five had not started. We exclude the incomplete session from the paired comparison and report it here so the comparison retains its original denominator. Neither new question has a completed pair.
+
+### Verification and coverage
+
+We matched the three user prompts to the [frozen plan](plan.json) and checked the completed pair against the worker’s routing packets, numerical manifests and tool receipts. We graded the two final integers independently against the [pinned GSM8K split](../../gsm8k.py).
+
+| Scope | Generations | Sampled tokens | Vocabulary rows | Prediction-layer records |
+| --- | ---: | ---: | ---: | ---: |
+| Completed question 5 pair | 9 | 2,313 | 2,313 | 99,459 |
+| Incomplete question 6 session | 3 | 4,608 | 4,608 | 198,144 |
+| Total recorded | 12 | 6,921 | 6,921 | 297,603 |
+
+The recorder reported zero skipped batches. Each sampled token has 43 prediction-layer records. These figures come from the worker. Verification of the controller’s final report and durable checkpoint remains pending.
 
 ## Paired test
 
