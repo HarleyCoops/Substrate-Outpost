@@ -482,6 +482,14 @@ class OpenAIServer:
         )
         requested = max(64, min(int(requested), self.max_tokens))
 
+        pilot = os.environ.get("OUTPOST_BFCL") == "1"
+        if pilot:
+            import bfcl_bridge
+
+            with self._rec_lock:
+                stream_path = self._streams.get(run_id, "")
+                check(stream_path and len(self._recorders[run_id]) < 20, "BFCL turn limit")
+            messages, tools = bfcl_bridge.prepare(stream_path, messages)
         prompt_ids = render_messages(
             self.tok,
             messages,
@@ -551,6 +559,8 @@ class OpenAIServer:
         if not parsed.tool_calls and not parsed.content.strip():
             parsed.content = (parsed.reasoning_content or "").strip() or "(no output)"
         self.turn_cache.record(parsed)
+        if pilot:
+            parsed.tool_calls = bfcl_bridge.transport(stream_path, parsed.tool_calls)
         send_completion(
             handler,
             parsed,
@@ -667,8 +677,8 @@ def command(
         thinking,
         "--subagent-effort",
         subagent_effort,
-        "--append-system-prompt",
-        APPEND_PROMPT,
+        *(["--system-prompt", "Run the supplied simulated tools."]
+          if os.environ.get("OUTPOST_BFCL") == "1" else ["--append-system-prompt", APPEND_PROMPT]),
         "-p",
         "--mode",
         "json",
@@ -819,6 +829,10 @@ def ask(
         (p for p in (folder / "sessions").rglob("*.jsonl") if p.is_file()),
         key=lambda p: p.stat().st_mtime_ns,
     )
+    if os.environ.get("OUTPOST_BFCL") == "1":
+        from bfcl_bridge import actions_for
+
+        actions_for(save_to, actions)
     errors = sum(not a["ok"] for a in actions)
     return {
         "answer": answer,

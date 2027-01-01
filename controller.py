@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from prime_sandboxes import (
     CreateSandboxRequest,
     SandboxClient,
     SandboxError,
+    SandboxNotRunningError,
 )
 from prime_sandboxes.models import VolumeMount
 
@@ -33,6 +35,7 @@ from workspace import label
 
 REMOTE = "/workspace/outpost"
 GPU = "RTX_PRO_6000B_96GB"
+HOPPER = "H100_80GB"
 NAME = os.environ.get("OUTPOST_NAME", "substrate-outpost")
 STATE = Path(
     os.environ.get("OUTPOST_STATE", Path.home() / ".local/state/substrate-outpost")
@@ -47,6 +50,8 @@ RUN = 'export PYTHONPATH="$PWD" TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=4; 
 
 def request(profile, hours=5):
     check(type(hours) is int and 5 <= hours <= 24, "expected 5 to 24 hours")
+    gpu = profile.get("gpu_type", "RTX_PRO_6000")
+    check(gpu == "RTX_PRO_6000" or (gpu == HOPPER and "bfcl" in profile), "invalid GPU for profile")
     cfg = observability.config(profile)
     writable = (
         []
@@ -61,8 +66,8 @@ def request(profile, hours=5):
         docker_image="nvidia/cuda:12.8.1-devel-ubuntu24.04",
         cpu_cores=8,
         memory_gb=48,
-        disk_size_gb=110,
-        gpu_type="RTX_PRO_6000",
+        disk_size_gb=512 if "bfcl" in profile else 110,
+        gpu_type=gpu,
         gpu_count=1,
         spot=profile.get("spot", True),
         timeout_minutes=hours * 60,
@@ -106,6 +111,11 @@ def lease(client, out, req):
     try:
         (out / "sandbox.id").write_text(sid + "\n")
         yield sid
+    except SandboxNotRunningError:
+        state = client.get(sid)
+        reason = state.error_type or state.termination_reason or state.status
+        save(out / "interruption.json", {"sandbox": sid, "reason": reason, "status": state.status})
+        raise SystemExit(f"Worker interrupted ({reason}). See {out} for saved progress.") from None
     finally:
         release(client, sid, out)
 
@@ -188,12 +198,12 @@ def cli(argv=None, *, live=False):
             type=int,
             choices=range(5, 25),
             metavar="HOURS",
-            help="BILLABLE one spot GPU for 5 to 24 total hours",
+            help="BILLABLE one GPU as configured for 5 to 24 total hours",
         )
         paid.add_argument(
             "--rent-five-hours",
             action="store_true",
-            help="BILLABLE one spot GPU, maximum 300 minutes",
+            help="BILLABLE one GPU as configured, maximum 300 minutes",
         )
         subs.add_parser("stop")
     subs.add_parser("status")
@@ -234,14 +244,16 @@ def command(client, sid, cmd, timeout=90):
     return response.stdout.strip()
 
 
-def setup(client, sid, out, minutes=300):
+def setup(client, sid, out, minutes=300, gpu="RTX_PRO_6000"):
     state = client.get(sid)
     check(
         state.gpu_count == 1
-        and state.gpu_type in (GPU, "RTX_PRO_6000")
+        and state.gpu_type in ((HOPPER,) if gpu == HOPPER else (GPU, "RTX_PRO_6000"))
         and state.timeout_minutes == minutes,
         "wrong allocation",
     )
+    save(out / "allocation.json", {"gpu": state.gpu_type, "name": state.name,
+                                   "timeout_minutes": minutes, "sandbox": sid})
     print("GPU allocation", state.gpu_type, state.status, flush=True)
     command(client, sid, f"umask 077; mkdir -p {REMOTE}")
     archive = out / "box.tgz"
@@ -263,7 +275,8 @@ def check_lease(client, sid, expected_name=None):
         state.name == expected_name
         if expected_name
         else (
-            state.name == "substrate-outpost"
+            state.name == NAME
+            or state.name == "substrate-outpost"
             or state.name.startswith("substrate-outpost-")
         )
     )
@@ -271,9 +284,9 @@ def check_lease(client, sid, expected_name=None):
         valid_name
         and state.status.upper() == "RUNNING"
         and state.gpu_count == 1
-        and state.gpu_type in ("RTX_PRO_6000", GPU)
+        and state.gpu_type in ("RTX_PRO_6000", GPU, HOPPER)
         and state.timeout_minutes in range(300, 1441, 60),
-        "expected a running 5–24 hour Outpost with one RTX PRO 6000",
+        "expected a running 5–24 hour Outpost with one supported GPU",
     )
     return state
 
@@ -430,20 +443,20 @@ def supervise(client, settings, paid, hours=5):
         print("State:", out, flush=True)
         archive = pack(out, settings)
         available = any(
-            g.gpu_type == GPU and g.available
-            for g in client.get_gpu_availability(gpu_count=1, spot=True)
+            g.gpu_type == (HOPPER if req.gpu_type == HOPPER else GPU) and g.available
+            for g in client.get_gpu_availability(gpu_count=1, spot=req.spot)
         )
         print(
             "Archive bytes:",
             archive.stat().st_size,
-            "spot available:",
+            "spot available:" if req.spot else "on-demand available:",
             available,
             flush=True,
         )
         if not paid:
             print("Preflight only. No rental.")
             return
-        check(available, "no spot capacity; no retry")
+        check(available, "no capacity for requested GPU class")
         finish = deadline(time.time(), req.timeout_minutes)
         cutoff = datetime.fromtimestamp(finish, UTC).isoformat()
         save(out / "lease.json", {"stop_utc": cutoff, "archive_sha": digest(archive)})
@@ -460,8 +473,12 @@ def supervise(client, settings, paid, hours=5):
                 sid, max_attempts=100, image_build_timeout_seconds=480
             )
             check_lease(client, sid, expected_name=req.name)
-            setup(client, sid, out, req.timeout_minutes)
+            setup(client, sid, out, req.timeout_minutes, req.gpu_type)
             env_parts = [f"OUTPOST_ENGINE_SHA256={pin}"]
+            if "bfcl" in settings:
+                env_parts.append("OUTPOST_BFCL=1")
+                if req.gpu_type == HOPPER:
+                    env_parts.append("OUTPOST_HOPPER=1")
             if pin != ENGINE_SHA:
                 env_parts.extend(["OUTPOST_CONTEXT=8192", "OUTPOST_BATCH=512"])
             for key, var in (
@@ -502,6 +519,8 @@ def monitor(client, sid, out, recorder, finish, checkpoints=None):
                 timeout=20,
             )
             failures = 0
+        except SandboxNotRunningError:
+            raise
         except Exception as exc:
             failures += 1
             print("Gateway check:", type(exc).__name__, flush=True)
@@ -531,6 +550,20 @@ def monitor(client, sid, out, recorder, finish, checkpoints=None):
             if (out / "stop").exists() or time.time() >= drain:
                 break
             time.sleep(min(1, max(0, drain - time.time())))
+
+
+def watch_ended(root):
+    """An expired stream alone says nothing about the state of its archive."""
+    marker = root / "released"
+    status = marker.read_text().strip() if marker.is_file() else ""
+    if status == "TERMINATED" or (not status and (root / "stop").exists()):
+        print("Live view ended. This worker was released.", file=sys.stderr)
+        print(f"Local run records: {root}", file=sys.stderr)
+        return
+    raise SystemExit(
+        f"Live view interrupted. Worker unavailable ({status or 'disconnected'}). "
+        f"Check collection status and checkpoints in {root}."
+    )
 
 
 def main():
@@ -573,6 +606,8 @@ def main():
                 )
             )
         return
+    if args.cmd == "watch" and (root / "released").is_file():
+        return watch_ended(root)
     check_lease(client, sid)
     if args.cmd == "stop":
         (root / "stop").touch()
@@ -623,7 +658,10 @@ def submit(client, sid, root, args):
             cmd = f"cd {REMOTE} && ./pa/python/bin/python3.12 -SB watch.py --packet --slot {slot} --back {back}"
             return json.loads(command(client, sid, cmd, timeout=20))
 
-        watch.watch(args, fetch)
+        try:
+            watch.watch(args, fetch)
+        except SandboxNotRunningError:
+            watch_ended(root)
         return
     session = label(args.session)
     job = {"action": args.cmd, "session": session}
@@ -635,8 +673,6 @@ def submit(client, sid, root, args):
         )
         source = None
         if args.cmd in ("ask", "raw"):
-            import sys
-
             job["prompt"] = (
                 sys.stdin.read(200001) if args.prompt == "-" else args.prompt
             )

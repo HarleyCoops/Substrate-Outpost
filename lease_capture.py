@@ -211,7 +211,16 @@ def collect(root, out, offsets):
                                 }
                             ]
                         else:
-                            rows = [project(obj)]
+                            row = project(obj)
+                            if (row and session.name.startswith("bfcl-v3-")
+                                    and re.fullmatch(r"call_[a-f0-9]{20}", row.get("call") or "")):
+                                meta = path.with_name("bfcl-" + row["call"] + ".json")
+                                if meta.is_file() and not meta.is_symlink():
+                                    call = json.loads(meta.read_bytes())
+                                    row.update(tool=call["name"], args=call["arguments"])
+                                    if row["event"] == "tool_execution_end":
+                                        row["error"] = bool(row["error"] or not call.get("ok"))
+                            rows = [row]
                     except (ValueError, TypeError, KeyError, AttributeError):
                         if pos >= cursor:
                             invalid += 1

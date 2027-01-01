@@ -156,6 +156,8 @@ class Recording(unittest.TestCase):
         self.addCleanup(td.cleanup)
         self.enterContext(chdir(td.name))
         self.rec = obs.Recorder.__new__(obs.Recorder)
+        self.rec.pilot = False
+        self.rec.target = obs.TARGET
         self.rec.used = self.rec.skipped = self.rec.completed = 0
         self.rec.roots = [Path("volume")]
         self.rec.roots[0].mkdir()

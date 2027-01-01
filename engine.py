@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from common import (
+    ENGINE_SHA,
     engine_sha,
     GGUF,
     SHA,
@@ -116,10 +117,14 @@ def device():
     )
     (row,) = output.strip().splitlines()
     name, total, used, driver, cc = map(str.strip, row.split(","))
-    check(
-        "RTX PRO 6000" in name.upper() and cc == "12.0" and int(total) > 90000,
-        "not a single 96GB Blackwell",
-    )
+    if os.environ.get("OUTPOST_HOPPER") == "1":
+        check("H100" in name.upper() and cc == "9.0" and int(total) > 76000,
+              "expected a single 80GB H100")
+    else:
+        check(
+            "RTX PRO 6000" in name.upper() and cc == "12.0" and int(total) > 90000,
+            "not a single 96GB Blackwell",
+        )
     return {
         "model": name,
         "total": int(total),
@@ -180,7 +185,8 @@ def run():
     before = device()
     print("GPU", before, flush=True)
 
-    binary = Path("/traces/bin/i4-gpu-daemon-sm120")
+    pilot = os.environ.get("OUTPOST_BFCL") == "1"
+    binary = Path("pilot-daemon") if pilot else Path("/traces/bin/i4-gpu-daemon-sm120")
     shutil.copyfile(binary, "daemon")
     os.chmod("daemon", 0o700)
     check(digest(Path("daemon")) == engine_sha(), "engine mismatch")
@@ -192,6 +198,12 @@ def run():
     save("status.json", {"state": "staging", "agent": version, "gpu": before})
     report = stage_verify()
     report.update(agent=version, agent_sha=harness.X64)
+    if pilot:
+        import qualify
+
+        save("status.json", dict(report, state="qualifying", gpu=before))
+        report["qualification"] = qualify.compare(Path("daemon"), Path("model.gguf"))
+        save("qualification.json", report["qualification"])
     save("status.json", dict(report, state="loading"))
     kv_type = os.environ.get("OUTPOST_KV_TYPE", "f32")
     batch_size = os.environ.get("OUTPOST_BATCH", "2048")
@@ -218,12 +230,16 @@ def run():
     ]
     recorder = None
     cfg = Path("observability.json")
-    if cfg.is_file():
+    if pilot or cfg.is_file():
         from observability import Recorder
 
-        recorder = Recorder(json.loads(cfg.read_bytes()), engine_sha())
+        recorder = Recorder({} if pilot else json.loads(cfg.read_bytes()), engine_sha(), pilot=pilot)
         cmd.append("--observe")
         report["observation_run"] = recorder.run
+    # Use the same graph settings as the unfused qualification probe.
+    if recorder or os.environ.get("OUTPOST_LIVE") == "1" or engine_sha() != ENGINE_SHA:
+        os.environ.update(GGML_CUDA_DISABLE_FUSION="1", GGML_CUDA_DISABLE_GRAPHS="1")
+        report["cuda_execution"] = "unfused-no-graphs"
     with open("engine.log", "w") as log:
         proc = subprocess.Popen(
             cmd,
@@ -274,6 +290,9 @@ def run():
                 load_ms=banner["load_ms"],
                 jobs=[],
             )
+            if pilot:
+                check("--no-mmap" in cmd and Path("model.gguf").stat().st_size == SIZE, "scratch copy")
+                Path("model.gguf").unlink()  # audited GPU load, source volume remains read-only
             print("Model ready", placement, flush=True)
             live = banner.get("live") == 1
             report["observation_mode"] = "live" if live else "routes only"

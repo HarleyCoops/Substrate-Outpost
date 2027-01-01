@@ -107,6 +107,10 @@ def pack(out, profile):
             entry.size = len(data)
             target.addfile(entry, io.BytesIO(data))
 
+        if "bfcl" in profile:
+            from bfcl_pilot import package
+
+            package(add, profile)
         if "observability" in profile:
             add("observability.json", json.dumps(profile["observability"]).encode())
         for name in WORKER_FILES:

@@ -131,7 +131,9 @@ def hardware(before, after, n):
 
 
 class Recorder:
-    def __init__(self, cfg, engine):
+    def __init__(self, cfg, engine, *, pilot=False):
+        self.pilot = pilot
+        self.target = 480 * GIB if pilot else TARGET
         self.engine = engine
         self.default_window = cfg.get("window", {})
         self.repeat_layer = cfg.get("repeat_layer")
@@ -140,6 +142,12 @@ class Recorder:
         self.used = 0
         self.completed = 0
         self.skipped = 0
+        if pilot:
+            root = Path("bfcl-archive") / self.run
+            root.mkdir(mode=0o700, parents=True)
+            self.roots = [root]
+            self.status("")
+            return
         self.roots = []
         check(
             all(p.is_mount() and not p.is_symlink() for p in MOUNTS)
@@ -163,7 +171,7 @@ class Recorder:
                 {
                     "run": self.run,
                     "bytes": self.used,
-                    "target": TARGET,
+                    "target": self.target,
                     "completed": self.completed,
                     "skipped": self.skipped,
                     "error": error,
@@ -185,7 +193,13 @@ class Recorder:
             free, root = max(
                 (shutil.disk_usage(r).free - RESERVE, r) for r in self.roots
             )
-            budget = min(free, TARGET - self.used)
+            budget = min(free, self.target - self.used)
+            if self.pilot:
+                (s,) = sessions
+                cap = s["max_new_tokens"]
+                positions = len(s["prompt_tokens"]) + cap - 1
+                check(not self.skipped and budget >= positions * 3_800_000 + cap * 26_300_000,
+                      "insufficient space or incomplete observation, pause pilot")
             if budget < 16 * 1024**2:
                 self.skip("quota or reserve")
                 return None
@@ -193,6 +207,10 @@ class Recorder:
             repeated = repeat_window(sessions, self.repeat_layer)
             self.window = repeated or self.default_window
             self.trigger = "repeat" if repeated else "fixed" if self.window else None
+            if self.pilot:
+                first = s["pos_start"] + len(s["prompt_tokens"]) - 1
+                self.window = dict(slot=s["seq_id"], start=first, stop=first + cap, layer=-1)
+                self.trigger = "all-predictions"
             self.before = self.device.sample()
             return {
                 "path": str(self.path),
@@ -202,6 +220,8 @@ class Recorder:
             }
         except OSError as exc:
             self.skip(type(exc).__name__)
+            if self.pilot:
+                raise
 
     def finish(self, result, after, raw, rows, intervals, engine_data):
         try:

@@ -1,5 +1,7 @@
 # Substrate Outpost
 
+[Watch a simulated tool call](BFCL.md) from the first predicted token of its name to the next prediction after its result. The BFCL v3 pilot uses native Prime Agent sessions, local INTELLECT-4 inference and Outpost’s own CUDA recorder.
+
 **Native live observer** · This branch adds the [main worker’s live measurements](https://github.com/HarleyCoops/Substrate-Outpost/blob/main/OBSERVATIONS.md) to native agent, MCP and benchmark jobs. Use the [main CUDA build and qualification probe](https://github.com/HarleyCoops/Substrate-Outpost/tree/main/cuda). For the updated daemon use F32 KV, 8,192 context per slot and four slots with batch and microbatch 512. Set `OUTPOST_ENGINE_SHA256` to its digest on the launcher and clients. Historical binaries support completed routes only. Use `./outpost watch --layer 42` alongside `./outpost gsm8k --count 3` on a new worker. This branch does not modify existing deployments.
 
 **A persistent workstation for INTELLECT-4 on rented hardware.**
@@ -12,7 +14,7 @@ Outpost runs the complete quantized model, [Prime Agent](https://github.com/Prim
 
 [Open in Mermaid Ink][architecture] · [Diagram source](docs/architecture.mmd)
 
-The runtime checks the 67,893,579,968-byte IQ1_S/Q8 GGUF against its SHA-256 and all 34,223 slice fingerprints from a SUBI4ST manifest. It checks that CUDA reports all 44 layers offloaded, including output, and measures the increase in VRAM usage. [Hardware and dependencies](SETUP.md)
+The runtime checks the 67,893,579,968-byte IQ1_S/IQ2_XXS/Q8_0 GGUF against its SHA-256 and all 34,223 slice fingerprints from a SUBI4ST manifest. It checks that CUDA reports all 44 layers offloaded, including output, and measures the increase in VRAM usage. [Hardware and dependencies](SETUP.md)
 
 ## Can we trace a tool call all the way to its test result?
 
