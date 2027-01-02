@@ -110,7 +110,8 @@ class Routing(unittest.TestCase):
         )
 
     def test_packet_to_call_to_outcome_and_feedback(self):
-        with batches.Batcher(self.rpc, window=0) as generate:
+        with batches.Batcher(self.rpc, window=0) as batcher:
+            generate = batcher.for_ask()
             ids, stats = generate([1, 2, 3], 3, False)
             routing.link(stats, self.stream, "call", [("secret", 0, 2)])
             _, follow = generate([1, 2, 3, *ids, 7], 3, False)
@@ -137,9 +138,11 @@ class Routing(unittest.TestCase):
         self.assertEqual(projected[: len(prefix)], prefix)
         self.assertEqual(projected[-1]["status"], "failed")
         self.assertEqual(len({r["call_id"] for r in projected if r["call_id"]}), 1)
-        if "cached_tokens" in follow:
-            self.assertEqual(projected[2]["parent"], stats["route_id"])
-            self.assertEqual(projected[2]["start"], 5)
+        self.assertEqual(follow["cached_tokens"], 5)
+        self.assertEqual(follow["prefill_tokens"], 2)
+        self.assertEqual(follow["positions"], 4)
+        self.assertEqual(projected[2]["parent"], stats["route_id"])
+        self.assertEqual(projected[2]["start"], 5)
         for secret in ("secret", "private", "failure detail", "confidential"):
             self.assertNotIn(secret, json.dumps(projected))
         api = Mock()
@@ -245,8 +248,9 @@ class Routing(unittest.TestCase):
             128011,
             128007,
         ]
+        private = h.enc(t, "private test prefix")
         samples = iter(
-            [[*frame, 128016], [128004, *h.content(t, "391"), 128005, 128016]]
+            [[*private, *frame, 128016], [128004, *h.content(t, "391"), 128005, 128016]]
         )
 
         def offline(cmd, **kw):
@@ -272,6 +276,7 @@ class Routing(unittest.TestCase):
                 "prefill_ms": 1,
                 "decode_span_ms": 9,
                 "generated_tokens": values,
+                "pos_start": start,
                 "pos_end": end,
             }
 
@@ -285,6 +290,9 @@ class Routing(unittest.TestCase):
                 t, generate, self.state / "private", "Use Python for 17 times 23."
             )
         self.assertEqual(result["answer"], "391")
+        initial, resumed = result["turns"]
+        self.assertEqual(resumed["cached_tokens"], initial["inputs"] + len(private) + len(frame))
+        self.assertNotIn("private test prefix", json.dumps(result))
         (record,) = route_dataset.joined(self.poll())
         self.assertIn("391", record["outcome"]["output"])
         self.assertEqual(

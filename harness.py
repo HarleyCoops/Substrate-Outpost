@@ -92,7 +92,7 @@ def parse(tok, ids, visible=None):
         and not any(i in (0, 1, 128016) for i in ids[:-1]),
         "not a complete single turn",
     )
-    # Discard untagged reasoning; never display it or treat it as an instruction.
+    # Parse the visible frame only. The private prefix stays in model context.
     start = next((i for i, t in enumerate(ids) if t >= 128000), len(ids))
     frame = ids[start:-1]
     # The official grammar permits a visible message AND a tool in one turn.
@@ -491,6 +491,8 @@ def ask(t, generate, folder, prompt, profile=None):
     config.write_text(json.dumps(SETTINGS if profile else {}))
     from workspace import authorize
 
+    if hasattr(generate, "for_ask"):
+        generate = generate.for_ask()
     turns = []
     calls = []
     base = []
@@ -586,8 +588,9 @@ def ask(t, generate, folder, prompt, profile=None):
                 visible_answer = value
                 send(handler, None, value, cid, len(ids), len(output))
                 return
-            # Keep complete visible tool frames, never carry scratch text into receipts.
-            steps.append(output[next(i for i, x in enumerate(output) if x >= 128000) :])
+            # Preserve every sampled token, including the private prefix. Only
+            # parsed fields go to Prime Agent, the tools and visible receipts.
+            steps.append(output.copy())
             try:
                 if name == "python_repl":
                     check(

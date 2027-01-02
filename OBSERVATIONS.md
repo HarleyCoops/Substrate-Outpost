@@ -6,7 +6,7 @@ This experiment compares consecutive calls with identical tool names, arguments,
 
 ## Watch a worker during inference
 
-Full capture applies to the inference worker. All sessions, benchmarks and tools using the resident daemon share the same measurement path. Supply the [instrumented executable](cuda/#use-the-binary-with-outpost). The worker compares a short token and routing probe in three configurations before accepting prompts.
+Full capture applies to the inference worker. All sessions, benchmarks and tools using the resident daemon share the same measurement path. Supply the [instrumented executable](cuda/#use-the-binary-with-outpost). Before accepting prompts in full mode, [the serving daemon runs a short check](cuda/qualify.py#L21-L79) under full observation. It compares six uninterrupted samples with two segments of three samples using KV reuse. All token IDs and expert selections must match, and all prediction frames must be present. This startup check covers the short probe only. Longer agent trajectories can change when the private scratch prefix stays in context.
 
 From the controller of a running Outpost, open a terminal and leave the observer attached.
 

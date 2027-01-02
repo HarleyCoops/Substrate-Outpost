@@ -17,6 +17,69 @@ from routing import PACKET
 from watch import FRAME
 
 
+def qualify_continuation(rpc, engine):
+    """Compare an uninterrupted decode with the same decode split across two RPCs.
+
+    All three calls capture every layer and every predicted vocabulary row.
+    Use an isolated scratch directory so qualification never joins a real task.
+    """
+    from observability import check_frames
+    from routing import split_packets
+
+    check(rpc(cmd="set_tracing", enabled=True)["trace_stats"]["enabled"], "no trace")
+    prompt = [0, 17, 10, 18, 28]
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        root = Path(tmp)
+        obs, routes = root / "test.obs", root / "test.routes"
+
+        def run(start, delta, count):
+            first = start + len(delta) - 1
+            end = first + count
+            if not start:
+                rpc(cmd="clear_seq", seq_id=-1)
+            r = rpc(
+                cmd="generate", seq_id=0, pos_start=start, clear_seq=not start,
+                prompt_tokens=delta, max_new_tokens=count, ignore_eos=True,
+                trace_out=str(routes), trace_format="bin",
+                observation=dict(
+                    path=str(obs), live=str(root), batch="a" * 32,
+                    bytes=1 << 30, reserve=1 << 30,
+                    window=dict(slot=0, start=first, stop=end, layer=-1),
+                ),
+            )
+            tokens = r["generated_tokens"]
+            status = r["observation"]
+            check(
+                r["pos_start"] == start and r["pos_end"] == end
+                and len(tokens) == count and not status["error"]
+                and status["layers"] == [end - start] * 43
+                and status["predictions"] == count
+                and status["bytes"] == obs.stat().st_size,
+                "incomplete KV qualification",
+            )
+            check_frames(obs, 0, start, end, tokens)
+            data = split_packets(routes.read_bytes(), {0: (start, end)})[0]
+            ids = [row[-1] for row in PACKET.iter_unpack(data)]
+            for pos, experts in enumerate(ids, start):
+                frame = FRAME.unpack((root / f"0-{pos}.frame").read_bytes())
+                check(frame[:4] == (b"a" * 32, 0, pos, experts), "live trace mismatch")
+            return tokens, ids
+
+        try:
+            reference, routes_all = run(0, prompt, 6)
+            left, routes_left = run(0, prompt, 3)
+            right, routes_right = run(len(routes_left), left[-1:], 3)
+            check(left + right == reference, "KV continuation changed sampled tokens")
+            check(routes_left + routes_right == routes_all, "KV continuation changed routes")
+        finally:
+            rpc(cmd="clear_seq", seq_id=-1)
+    return dict(
+        tokens_equal=True, routes_equal=True, capture="full",
+        cached_tokens=len(routes_left), positions=len(routes_all),
+        tested_predictions=len(reference), engine=engine, model=SHA,
+    )
+
+
 def probe(daemon, model, root, enabled, archive=False):
     cmd = [str(daemon.resolve()), "-m", str(model), "--no-mmap", "--kv-type", "f32"]
     if enabled:

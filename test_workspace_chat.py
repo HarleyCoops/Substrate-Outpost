@@ -202,9 +202,12 @@ class Framing(unittest.TestCase):
             128016,
         ]
         complete = [128004, *h.content(t, "Done"), 128005, 128016]
-        turns = iter([bad, denied, complete])
+        private = list(b"private-1234")
+        seen = []
+        turns = iter([bad, private + denied, complete])
 
         def generate(ids, cap, fixed):
+            seen.append(list(ids))
             return next(turns), {}
 
         def invoke(folder, prompt, infer):
@@ -226,6 +229,9 @@ class Framing(unittest.TestCase):
             patch.object(h, "send") as send,
         ):
             r = h.ask(t, generate, Path(tmp), "test")
+            self.assertEqual(seen[-1][: len(seen[1]) + len(private) + len(denied)],
+                             seen[1] + private + denied)
+            self.assertNotIn("private-1234", json.dumps(r))
             send.assert_called_once()
             self.assertIsNone(send.call_args.args[1])
             self.assertEqual(len(r["actions"]), 2)

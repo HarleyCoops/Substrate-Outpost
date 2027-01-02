@@ -10,6 +10,14 @@ Recording starts with the inference engine. No task name, job ID, tool allowlist
 
 The agent's tool events and the GPU's route packets answer different questions. For example, when a tool returns an error, use its call ID to find the model positions that predicted the tool frame. Follow the feedback links to the generations that received the result. A route tells you which experts were selected. It takes a controlled intervention to measure whether changing an expert changes the answer.
 
+### KV reuse across tool calls
+
+Each [ask](harness.py#L494-L495) owns a private cache handle. After a valid tool frame the harness keeps the [full sampled turn](harness.py#L591-L593) in model context, including the private scratch prefix. Only the parsed fields go to the agent and its tools. The private token archive retains the underlying samples.
+
+The [batch scheduler](batches.py#L36-L92) reuses a slot only when the same ask supplies a strict extension of its exact cached token sequence. It sets `clear_seq=False`, passes the previous absolute `pos_end` as `pos_start` and sends only the remaining tokens. The last sampled token has yet to enter KV, so the continuation forwards it once before the tool result. A rewritten prompt, including truncation or a changed tool catalog, starts a fresh prefill. A new ask starts fresh even if it has an identical prompt. A daemon error invalidates every slot.
+
+The private turn receipt records logical `inputs`, reused `cached_tokens`, new `prefill_tokens` and newly computed `positions`. For a single turn, `inputs = cached_tokens + prefill_tokens` and `positions = prefill_tokens + samples - 1`. The child packet covers only new computations. Follow its `parent` generation to recover earlier positions. Count the parent once when totaling a trajectory.
+
 ### Watch an interaction
 
 On the inference host, from the directory containing the running engine, use the standard-library reader. Give each independent source its own private archive. The service records continuously even when no one is watching.

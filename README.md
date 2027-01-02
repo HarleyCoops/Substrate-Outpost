@@ -316,7 +316,10 @@ The [packet inspector](RECORDING.md#prime-traces) checks the packet checksum and
 | Weights | Loaded once, shared across requests | Source volumes stay read-only |
 | Conversation | Prime Agent reopens the saved session with `--resume` | Restorable from a downloaded checkpoint |
 | Files | Per-session workspace with `repo/` and `artifacts/` | Included in checkpoints, or fetch individually |
-| Python variables, KV cache | Not preserved across CLI processes | Not saved |
+| Python variables | Scoped to the current CLI process | Not saved |
+| GPU KV cache | Reused across matching tool turns within one ask | Start fresh on a new ask or restore |
+
+[The scheduler](batches.py#L36-L92) checks the exact token prefix before continuing a tool turn. The model keeps its private scratch tokens in context. Tools receive the parsed arguments. [The trace](RECORDING.md#kv-reuse-across-tool-calls) links new positions back to their original prefix.
 
 The GPU worker stays up and dispatches independent sessions concurrently. Each chat turn starts a fresh official CLI process and reopens the named conversation. Disconnecting the chat client leaves submitted work on the host. The default Outpost worker allocates 8,192 tokens per session. When a previous turn is too large, the harness keeps the question and final reply if they fit. Full tool events remain on disk. Each request can make up to eight direct Python calls and sixteen total action attempts. No public socket or ingress URL is needed.
 

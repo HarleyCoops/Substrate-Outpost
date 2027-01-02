@@ -5,6 +5,8 @@ import secrets
 import threading
 import time
 from concurrent.futures import Future
+from functools import partial
+from weakref import WeakValueDictionary
 
 from common import check
 from engine import timing
@@ -25,12 +27,76 @@ def request(index, prompt, cap, fixed):
     )
 
 
-def generate_batch(rpc, jobs):
+class Prefix:
+    """One opaque owner per ask. Only the CUDA batch thread mutates these tokens."""
+
+    tokens = ()
+
+
+def prepare(jobs, owners, slots):
+    # Reserve all returning callers before giving idle slots to new callers.
+    active = [owner for owner in owners if owner is not None]
+    check(len(active) == len(set(active)), "overlapping turns for the same ask")
+    returning = {owner: slot for slot, owner in slots.items() if owner in active}
+    free = [i for i in range(SLOTS) if i not in returning.values()]
+    free.sort(key=lambda i: i in slots)
+    sessions = []
+    for job, owner in zip(jobs, owners, strict=True):
+        slot = returning[owner] if owner in returning else free.pop(0)
+        s = request(slot, *job)
+        if owner in returning:
+            # No partial rollback of compressed KV. A rewritten prompt must
+            # start cold, even when it differs by only one token.
+            prefix = owner.tokens
+            n = len(prefix)
+            prompt = job[0]
+            if 0 < n < len(prompt) and prompt[:n] == prefix:
+                s.update(clear_seq=False, pos_start=n, prompt_tokens=prompt[n:])
+        sessions.append(s)
+    return sessions
+
+
+def generate_batch(rpc, jobs, owners=None, slots=None):
     check(0 < len(jobs) <= SLOTS, "invalid batch size")
-    sessions = [request(i, *job) for i, job in enumerate(jobs)]
-    rpc(cmd="clear_seq", seq_id=-1)
+    if slots is None:
+        slots = {}
+    if owners is None:
+        owners = [None] * len(jobs)
+    sessions = prepare(jobs, owners, slots)
+    if not slots:
+        rpc(cmd="clear_seq", seq_id=-1)
+    try:
+        results = dispatch(rpc, jobs, sessions)
+        for job, owner, s, (values, stats) in zip(
+            jobs, owners, sessions, results, strict=True
+        ):
+            slot = s["seq_id"]
+            start = s["pos_start"]
+            stats.update(
+                seq_id=slot,
+                cached_tokens=start,
+                prefill_tokens=len(s["prompt_tokens"]),
+                positions=stats["positions"] - start,
+            )
+            if owner is None:
+                slots.pop(slot, None)
+            else:
+                # The final sample (normally the return token) has not been
+                # forwarded. It must be the first token of the next delta.
+                owner.tokens = job[0] + values[:-1]
+                slots[slot] = owner
+        return results
+    except Exception:
+        # A daemon error can invalidate all slots, even in a serialized batch.
+        slots.clear()
+        raise
+
+
+def dispatch(rpc, jobs, sessions):
     if len(jobs) == 1:
-        out = rpc(cmd="generate", **sessions[0])
+        s = sessions[0]
+        out = rpc(cmd="generate", **s)
+        check(out.get("pos_start", 0) == s["pos_start"], "KV position mismatch")
         stats = timing(out, *jobs[0])
         if "route_id" in out:
             stats["route_id"] = out["route_id"]
@@ -42,12 +108,13 @@ def generate_batch(rpc, jobs):
     elapsed = (time.monotonic() - start) * 1000
     rows = {x["seq_id"]: x for x in out["sessions"]}
     check(
-        len(out["sessions"]) == len(jobs) and set(rows) == set(range(len(jobs))),
+        len(out["sessions"]) == len(jobs) and set(rows) == {s["seq_id"] for s in sessions},
         "missing or duplicate sequence",
     )
     batch_id = secrets.token_hex(8)
     results = []
-    for i, (prompt, cap, fixed) in enumerate(jobs):
+    for s, (prompt, cap, fixed) in zip(sessions, jobs, strict=True):
+        i = s["seq_id"]
         row = rows[i]
         values = row["generated_tokens"]
         check(
@@ -56,7 +123,7 @@ def generate_batch(rpc, jobs):
         )
         check(all(type(x) is int and 0 <= x < 129280 for x in values), "bad token")
         check(
-            row["pos_start"] == 0 and row["pos_end"] == len(prompt) + len(values) - 1,
+            row["pos_start"] == s["pos_start"] and row["pos_end"] == len(prompt) + len(values) - 1,
             "batch position mismatch",
         )
         # No invented per-sequence timing from the aggregate response.
@@ -93,12 +160,17 @@ class Batcher:
         self.inbox.put(None)
         self.thread.join()
 
-    def __call__(self, prompt, cap, fixed):
+    def for_ask(self):
+        return partial(self, owner=Prefix())
+
+    def __call__(self, prompt, cap, fixed, *, owner=None):
         future = Future()
-        self.inbox.put((future, (prompt, cap, fixed)))
+        self.inbox.put((future, (prompt, cap, fixed), owner))
         return future.result()
 
     def run(self):
+        # Retain no private token history once an ask releases its handle.
+        slots = WeakValueDictionary()
         while True:
             item = self.inbox.get()
             if item is None:
@@ -115,15 +187,22 @@ class Batcher:
                     closing = True
                     break
                 items.append(nxt)
-            try:
-                result = generate_batch(self.rpc, [args for _, args in items])
-            except Exception as exc:  # noqa: BLE001 - always unblock every waiting request
-                for future, _ in items:
-                    future.set_exception(exc)
-            else:
-                self.batches += 1
-                self.largest = max(self.largest, len(items))
-                for (future, _), value in zip(items, result, strict=True):
-                    future.set_result(value)
+            self._dispatch(items, slots)
+            # The waiting thread must not keep a finished ask alive.
+            item = items = nxt = None
             if closing:
                 return
+
+    def _dispatch(self, items, slots):
+        try:
+            result = generate_batch(
+                self.rpc, [i[1] for i in items], [i[2] for i in items], slots
+            )
+        except Exception as exc:  # noqa: BLE001 - always unblock every waiting request
+            for future, _, _ in items:
+                future.set_exception(exc)
+        else:
+            self.batches += 1
+            self.largest = max(self.largest, len(items))
+            for (future, _, _), value in zip(items, result, strict=True):
+                future.set_result(value)

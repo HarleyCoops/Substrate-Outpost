@@ -195,7 +195,13 @@ def run():
 
         from observability import Recorder
 
-        report["qualification"] = qualify.compare(Path("daemon"), Path("model.gguf"))
+        if mode == "full":
+            # Qualify the actual serving process. Keep tracing on for both
+            # the continuous and the cached sides of the startup check.
+            os.environ["GGML_CUDA_DISABLE_FUSION"] = "1"
+            os.environ["GGML_CUDA_DISABLE_GRAPHS"] = "1"
+        else:
+            report["qualification"] = qualify.compare(Path("daemon"), Path("model.gguf"))
         recorder = Recorder(cfg, engine_sha())
         cmd.append("--observe")
         report["observation_run"] = recorder.run
@@ -262,6 +268,11 @@ def run():
             report["observation_mode"] = "live" if live else "routes only"
             report["capture_mode"] = mode
             report["vector_archive"] = bool(recorder)
+            if mode == "full":
+                check(live, "full recording needs live observation")
+                report["qualification"] = qualify.qualify_continuation(
+                    rpc, report["engine_sha"]
+                )
             traced = TracedRPC(rpc, report["engine_sha"], recorder, live=live)
             report["expert_routing"] = "top6-43x6-v1"
 
