@@ -46,7 +46,10 @@ class ArcPilot(unittest.TestCase):
         text = prompt([{"input": [[1]], "output": [[2]]}], [[3]])
 
         def ask(job):
-            self.assertEqual(set(job), {"action", "session", "prompt", "max_tokens", "depth"})
+            self.assertEqual(
+                set(job), {"action", "session", "prompt", "max_tokens", "depth", "request_budget"}
+            )
+            self.assertFalse(job["request_budget"])
             self.assertEqual(job["max_tokens"], 3072)
             self.assertEqual(job["depth"], "max")
             self.assertNotIn("998877", str(job))
@@ -100,6 +103,23 @@ class ArcPilot(unittest.TestCase):
             turns = [normal | {"reasoning_depth": 128}]
             with self.assertRaisesRegex(ValueError, "requested depth"):
                 submit()
+
+    def test_exhausted_request(self):
+        def exhausted(job):
+            self.assertTrue(job["request_budget"])
+            return {"ok": False, "budget_exhausted": True, "turns": [
+                {"reasoning_depth": 16, "samples": 3072, "answer_prefilled": False}
+            ]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [("task", "question", [[0]])]
+            result = run(rows, Path(tmp), exhausted, 3072, depth="low", request_budget=True)
+            row, = result["results"]
+            self.assertEqual(row["status"], "budget_exhausted")
+            self.assertFalse(row["unassisted_in_budget"])
+            self.assertEqual(row["predictions"], 3072)
+            with self.assertRaisesRegex(ValueError, "exceeded request budget"):
+                run(rows, Path(tmp), exhausted, 1536, depth="low", request_budget=True)
 
     def test_tampered_reference(self):
         with tempfile.TemporaryDirectory() as tmp:

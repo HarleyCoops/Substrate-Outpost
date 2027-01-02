@@ -87,6 +87,7 @@ def handle(session, job, transfer, tok, generate):
             tok, generate, session, job["prompt"], job.get("tools"),
             max_tokens=job.get("max_tokens", DEFAULT_LIMIT),
             depth=job.get("depth", DEFAULT_DEPTH),
+            request_budget=job.get("request_budget", False),
         )
     if action == "fetch":
         p = safe(session / "work", job["path"])
@@ -110,7 +111,7 @@ def process(item, session, job, tok, generate):
         result = handle(session, job, transfer, tok, generate)
         if job["action"] in ("fetch", "sync"):
             result.update(download_sha=digest(transfer), size=transfer.stat().st_size)
-        result["ok"] = True
+        result["ok"] = not result.get("budget_exhausted", False)
     except (
         ValueError,
         TypeError,

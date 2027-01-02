@@ -495,12 +495,14 @@ def history(t, p, tools=(), budget=6656, *, depth=DEFAULT_DEPTH):
 
 
 def ask(
-    t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT, depth=DEFAULT_DEPTH
+    t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT,
+    depth=DEFAULT_DEPTH, request_budget=False
 ):
     from outpost_tools import PROFILE, SETTINGS, TOOLS, adapter, discovered
 
     check(type(max_tokens) is int and max_tokens in GENERATION_LIMITS, "bad generation limit")
     check(isinstance(depth, str) and depth in DEPTHS, "bad reasoning depth")
+    check(type(request_budget) is bool, "bad request budget flag")
     check(profile in (None, PROFILE), "unknown tool profile")
     tools = TOOLS if profile else ()
     config = folder / "home/.prime/agent/settings.json"
@@ -518,9 +520,12 @@ def ask(
     visible_answer = None
     feedbacks = []
     initial = None
+    remaining = max_tokens
+    exhausted = False
 
     def infer(p, handler):
-        nonlocal base, visible_answer, initial
+        nonlocal base, visible_answer, initial, remaining, exhausted
+        check(not exhausted, "request budget exhausted")
         check(visible_answer is None, "turn already finished")
         if not turns:
             initial = p
@@ -536,6 +541,11 @@ def ask(
                 t, called, reply, 6656 - len(base) - len(steps[-1])
             )
         while True:
+            if remaining == 0:
+                # Fail closed. Never fabricate a visible response to finish a
+                # truncated turn or send the private prefix to the agent.
+                exhausted = True
+                raise ValueError("request budget exhausted")
             check(len(turns) <= 16, "turn budget exhausted")
             while len(steps) > 1 and len(base) + sum(map(len, steps)) > 6656:
                 steps.pop(0)
@@ -563,9 +573,12 @@ def ask(
                 )
             # A longer ceiling applies only to the current request. Preserve
             # the prompt, the tool feedback and the existing per-slot context.
-            cap = min(max_tokens, 8192 - len(ids))
-            check(cap >= 128, "context full; send a shorter prompt")
+            check(8192 - len(ids) >= 128, "context full; send a shorter prompt")
+            cap = min(remaining, 8192 - len(ids))
             output, stats = generate(ids, cap, False)
+            if request_budget:
+                check(0 < len(output) <= cap, "invalid generated length")
+                remaining -= len(output)
             stats.update(
                 generation_limit=cap, reasoning_depth=DEPTHS[depth], answer_prefilled=final
             )
@@ -590,6 +603,9 @@ def ask(
                     }
                 )
                 save_rejections(folder, actions)
+                if remaining == 0:
+                    exhausted = True
+                    raise ValueError("request budget exhausted") from exc
                 pos = base.index(128003)
                 reminder = enc(
                     t,
@@ -649,7 +665,15 @@ def ask(
                 6656 - len(base) - len(steps[-1]),
             )
 
-    receipt = invoke(folder, prompt, infer, max_tokens=max_tokens)
+    try:
+        receipt = invoke(folder, prompt, infer, max_tokens=max_tokens)
+    except ValueError:
+        if not exhausted:
+            raise
+        return dict(
+            answer="", calls=len(calls), verified=False, budget_exhausted=True,
+            error="request budget exhausted", turns=turns, actions=actions,
+        )
     rows = [json.loads(l) for l in receipt.pop("events").read_bytes().splitlines()]
     start = [e for e in rows if e["type"] == "tool_execution_start"]
     end = [e for e in rows if e["type"] == "tool_execution_end"]

@@ -73,7 +73,9 @@ def score(receipt, target):
         "grid": predicted is not None,
         "correct": predicted == target,
         "status": (
-            "error"
+            "budget_exhausted"
+            if receipt.get("budget_exhausted")
+            else "error"
             if not receipt.get("ok")
             else "empty"
             if not answer.strip()
@@ -86,7 +88,7 @@ def score(receipt, target):
     }
 
 
-def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH):
+def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH, request_budget=False):
     check(depth in DEPTHS, "unknown depth")
     tag = "arc1-" + secrets.token_hex(6)
     folder = root / "experiments" / tag
@@ -98,6 +100,7 @@ def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH):
         "max_tokens": limit,
         "depth": depth,
         "reasoning_depth": DEPTHS[depth],
+        "request_budget": request_budget,
         "results": results,
     }
     save(folder / "pilot.json", report)
@@ -112,6 +115,7 @@ def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH):
             "prompt": text,
             "max_tokens": limit,
             "depth": depth,
+            "request_budget": request_budget,
         }
         print(f"Starting ARC training task {name}", flush=True)
         reply = ask(req)
@@ -123,6 +127,8 @@ def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH):
             "worker did not confirm requested depth",
         )
         predictions = sum(t["samples"] for t in turns) if turns else None
+        if request_budget and predictions is not None:
+            check(predictions <= limit, "worker exceeded request budget")
         outcome = score(reply, gold)
         # A retry or a tool call gets another per-turn ceiling. Count all
         # samples across the agent request before claiming a within-budget reply.
@@ -155,6 +161,10 @@ def main():
     )
     p.add_argument("--max-tokens", type=int, choices=(1536, 3072), default=3072)
     p.add_argument("--depth", choices=tuple(DEPTHS), default=DEFAULT_DEPTH)
+    p.add_argument(
+        "--request-budget", action="store_true",
+        help="share the sample ceiling across all model turns for each puzzle",
+    )
     p.add_argument("--task", choices=tuple(TASKS), help="run just this training task")
     args = p.parse_args()
     rows = list(load(args.directory))
@@ -181,6 +191,7 @@ def main():
         state.get("reasoning_depths", {}).get(args.depth) == DEPTHS[args.depth],
         "worker lacks requested reasoning depth",
     )
+    check(not args.request_budget or state.get("request_budget"), "worker lacks request budget")
     client = c.SandboxClient(c.APIClient())
     c.check_lease(client, sid, c.worker_name())
     with (root / "submit.lock").open("a") as lock:
@@ -191,6 +202,7 @@ def main():
             lambda job: c.exchange(client, sid, root, job, interactive=True),
             args.max_tokens,
             depth=args.depth,
+            request_budget=args.request_budget,
         )
 
 

@@ -12,7 +12,7 @@ The agent's tool events and the GPU's route packets answer different questions. 
 
 ### KV reuse across tool calls
 
-Each [ask](harness.py#L511-L512) owns a private cache handle. After a valid tool frame the harness keeps the [full sampled turn](harness.py#L613-L615) in model context, including the private scratch prefix. Only the parsed fields go to the agent and its tools. The private token archive retains the underlying samples.
+Each [ask](harness.py#L513-L514) owns a private cache handle. After a valid tool frame the harness keeps the [full sampled turn](harness.py#L629-L631) in model context, including the private scratch prefix. Only the parsed fields go to the agent and its tools. The private token archive retains the underlying samples.
 
 The [batch scheduler](batches.py#L36-L92) reuses a slot only when the same ask supplies a strict extension of its exact cached token sequence. It sets `clear_seq=False`, passes the previous absolute `pos_end` as `pos_start` and sends only the remaining tokens. The last sampled token has yet to enter KV, so the continuation forwards it once before the tool result. A rewritten prompt, including truncation or a changed tool catalog, starts a fresh prefill. A new ask starts fresh even if it has an identical prompt. A daemon error invalidates every slot.
 

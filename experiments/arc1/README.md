@@ -35,10 +35,12 @@ The [INTELLECT-4 renderer](https://github.com/PrimeIntellect-ai/renderers/blob/c
 The worker defaults to the original reasoning depth of 128. [Prime’s presets](https://github.com/PrimeIntellect-ai/renderers/blob/c155f1ae43d3671191a81504717b4c5c06850d6e/renderers/intellect4.py#L101) map `low`, `high` and `max` to 16, 32 and 128. This metadata requests an effort level. The token ceiling is enforced separately. To change just the requested effort on the first task, run the same command at each depth in separate sessions.
 
 ```bash
-.venv/bin/python experiments/arc1/pilot.py --submit --task 007bbfb7 --max-tokens 3072 --depth low
+.venv/bin/python experiments/arc1/pilot.py --submit --task 007bbfb7 --max-tokens 3072 --request-budget --depth low
 ```
 
 Compare input tokens before attributing a change to depth. Prime Agent can put dates, workspace paths and session IDs into the system prompt. Fresh sessions can therefore differ even when the puzzle is identical.
+
+Use `--request-budget` for a strict trial. Each puzzle receives one pool of 3,072 generated tokens. All private, visible, framing, tool-call and retry samples count. Tool results and prompt inputs consume context separately. A complete answer on the final sample is valid. If the allowance runs out first, Outpost records `budget_exhausted` and retains the turn counts and routing references. Without this switch the ceiling resets for each generation, so two incomplete turns can cost 6,144 samples before the harness prompts a final answer.
 
 ## Read the results
 

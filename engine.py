@@ -169,6 +169,7 @@ def run():
         agent_sha=harness.X64,
         generation_limits=harness.GENERATION_LIMITS,
         reasoning_depths=harness.DEPTHS,
+        request_budget=True,
     )
     save("status.json", dict(report, state="loading"))
     cmd = [

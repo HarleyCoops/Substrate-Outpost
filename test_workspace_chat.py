@@ -193,6 +193,38 @@ class Framing(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "generation limit"):
                     station.handle(Path(tmp), job | {"max_tokens": bad}, None, t, generate)
 
+    def test_budget_shared_by_retries(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import harness as h
+        import station
+
+        def generate(ids, cap, fixed):
+            caps.append(cap)
+            output = [65] * cap if len(caps) == 2 else [128006, 128016]
+            return output, {"samples": len(output)}
+
+        def invoke(folder, prompt, infer, *, max_tokens):
+            infer({"messages": [{"role": "system", "content": "rules"},
+                                {"role": "user", "content": prompt}],
+                   "tools": [{"function": {"name": "python_repl"}}]}, None)
+            self.fail("unexpected completed turn")
+
+        caps = []
+        with TemporaryDirectory() as tmp, patch.object(h, "invoke", invoke):
+            job = dict(action="ask", prompt="a", max_tokens=3072, request_budget=True)
+            path = Path(tmp)
+            result = station.handle(path, job, None, self.Tokens(), generate)
+            self.assertTrue(result["budget_exhausted"])
+            self.assertFalse(result["answer"])
+            self.assertFalse(result["verified"])
+            self.assertEqual(caps, [3072, 3070])
+            self.assertEqual(sum(t["samples"] for t in result["turns"]), 3072)
+            self.assertNotIn("AAAA", json.dumps(result))
+            with self.assertRaisesRegex(ValueError, "request budget"):
+                station.handle(path, job | {"request_budget": 1}, None, self.Tokens(), generate)
+
     def test_long_history_keeps_final(self):
         import harness as h
 
