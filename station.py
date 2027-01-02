@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from common import check, digest, save
-from harness import DEFAULT_LIMIT, ask
+from harness import DEFAULT_DEPTH, DEFAULT_LIMIT, ask
 from workspace import label, safe
 
 MAX_BYTES = 1024**3
@@ -86,6 +86,7 @@ def handle(session, job, transfer, tok, generate):
         return ask(
             tok, generate, session, job["prompt"], job.get("tools"),
             max_tokens=job.get("max_tokens", DEFAULT_LIMIT),
+            depth=job.get("depth", DEFAULT_DEPTH),
         )
     if action == "fetch":
         p = safe(session / "work", job["path"])

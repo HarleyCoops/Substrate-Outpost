@@ -155,6 +155,7 @@ class Framing(unittest.TestCase):
         def generate(ids, cap, fixed):
             self.assertLessEqual(len(ids) + cap, 8192)
             seen.append(cap)
+            metadata.append(bytes(ids[4:ids.index(128013)]))
             return [128004, *h.content(t, "Done"), 128005, 128016], {}
 
         def invoke(folder, prompt, infer, *, max_tokens):
@@ -166,7 +167,7 @@ class Framing(unittest.TestCase):
             events.write_text("")
             return {"answer": "Done", "errors": 0, "events": events}
 
-        t, seen, requested = self.Tokens(), [], []
+        t, seen, requested, metadata = self.Tokens(), [], [], []
         with (
             TemporaryDirectory() as tmp,
             patch.object(h, "invoke", invoke),
@@ -179,6 +180,15 @@ class Framing(unittest.TestCase):
             self.assertEqual(seen[:2], [3072, 1536])
             self.assertLess(seen[-1], 3072)
             self.assertEqual(requested, [3072, 1536, 3072])
+            self.assertEqual(metadata, [b'{"depth": 128}'] * 3)
+            for depth, value in (("high", 32), ("low", 16), ("max", 128)):
+                result = station.handle(Path(tmp), job | {"depth": depth}, None, t, generate)
+                self.assertEqual(json.loads(metadata[-1]), {"depth": value})
+                self.assertEqual(result["turns"][0]["reasoning_depth"], value)
+                self.assertFalse(result["turns"][0]["answer_prefilled"])
+            for bad in [True, 16, None, [], "off"]:
+                with self.assertRaisesRegex(ValueError, "reasoning depth"):
+                    station.handle(Path(tmp), job | {"depth": bad}, None, t, generate)
             for bad in [True, -1, 3072.0, 9999, None]:
                 with self.assertRaisesRegex(ValueError, "generation limit"):
                     station.handle(Path(tmp), job | {"max_tokens": bad}, None, t, generate)

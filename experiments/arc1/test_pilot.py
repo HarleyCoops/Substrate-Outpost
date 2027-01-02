@@ -46,8 +46,9 @@ class ArcPilot(unittest.TestCase):
         text = prompt([{"input": [[1]], "output": [[2]]}], [[3]])
 
         def ask(job):
-            self.assertEqual(set(job), {"action", "session", "prompt", "max_tokens"})
+            self.assertEqual(set(job), {"action", "session", "prompt", "max_tokens", "depth"})
             self.assertEqual(job["max_tokens"], 3072)
+            self.assertEqual(job["depth"], "max")
             self.assertNotIn("998877", str(job))
             self.assertNotIn("secretselector", str(job))
             seen.append(job["session"])
@@ -55,7 +56,8 @@ class ArcPilot(unittest.TestCase):
                 "ok": True,
                 "answer": "998877",
                 "calls": 0,
-                "turns": [{"samples": 4, "route_id": "trace"}],
+                "turns": [{"samples": 4, "route_id": "trace",
+                           "reasoning_depth": 128, "answer_prefilled": False}],
             }
 
         seen = []
@@ -68,12 +70,36 @@ class ArcPilot(unittest.TestCase):
             )
             self.assertEqual(len(set(seen)), 3)
             self.assertTrue(all(x["correct"] for x in result["results"]))
+            self.assertTrue(all(x["unassisted_in_budget"] for x in result["results"]))
             self.assertEqual(
                 result,
                 json.loads(
                     next(Path(tmp).glob("experiments/*/pilot.json")).read_bytes()
                 ),
             )
+
+    def test_budget_includes_retries_and_distinguishes_prefill(self):
+        def ask(job):
+            self.assertEqual(job["depth"], "low")
+            return {"ok": True, "answer": "1", "turns": turns}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def submit():
+                return run([("task", "prompt", [[1]])], Path(tmp), ask, 3072, depth="low")
+
+            normal = {"samples": 3072, "reasoning_depth": 16, "answer_prefilled": False}
+            for turns, expected in (
+                ([normal], True),
+                ([normal, normal], False),
+                ([normal | {"answer_prefilled": True}], False),
+                ([], False),
+            ):
+                row, = submit()["results"]
+                self.assertTrue(row["correct"])
+                self.assertEqual(row["unassisted_in_budget"], expected)
+            turns = [normal | {"reasoning_depth": 128}]
+            with self.assertRaisesRegex(ValueError, "requested depth"):
+                submit()
 
     def test_tampered_reference(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -51,7 +51,13 @@ def text(m):
     return "".join(x["text"] for x in body)
 
 
-def encode(t, payload, tools=()):
+# INTELLECT-4 renderer aliases. This metadata is independent of CLI thinking
+# display, token ceilings and CUDA sampling.
+DEPTHS = {"low": 16, "high": 32, "max": 128}
+DEFAULT_DEPTH = "max"
+
+
+def encode(t, payload, tools=(), *, depth=DEFAULT_DEPTH):
     system, *others = payload["messages"]
     check(
         system["role"] == "system" and all(m["role"] == "user" for m in others),
@@ -59,7 +65,8 @@ def encode(t, payload, tools=()):
     )
     (repl,) = [d["function"] for d in payload["tools"]]
     check(repl["name"] == "python_repl", "wrong tool")
-    ids = [0, 128000, 128002, 128012, *enc(t, '{"depth": 128}'), 128013]
+    metadata = json.dumps({"depth": DEPTHS[depth]})
+    ids = [0, 128000, 128002, 128012, *enc(t, metadata), 128013]
     for spec in (*tools, repl):
         ids += tool(
             t,
@@ -426,11 +433,11 @@ def feedback(p, call_id, args):
     return text(r)
 
 
-def history(t, p, tools=(), budget=6656):
+def history(t, p, tools=(), budget=6656, *, depth=DEFAULT_DEPTH):
     """Re-render saved CLI messages, never hidden reasoning or invented tool results."""
     system, *messages = p["messages"]
     check(messages and messages[-1]["role"] == "user", "expected user prompt")
-    heading = encode(t, dict(p, messages=[system]), tools)[:-1]
+    heading = encode(t, dict(p, messages=[system]), tools, depth=depth)[:-1]
     blocks = []
     summaries = []
     for m in messages:
@@ -487,10 +494,13 @@ def history(t, p, tools=(), budget=6656):
     return heading + result + [128001]
 
 
-def ask(t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT):
+def ask(
+    t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT, depth=DEFAULT_DEPTH
+):
     from outpost_tools import PROFILE, SETTINGS, TOOLS, adapter, discovered
 
     check(type(max_tokens) is int and max_tokens in GENERATION_LIMITS, "bad generation limit")
+    check(isinstance(depth, str) and depth in DEPTHS, "bad reasoning depth")
     check(profile in (None, PROFILE), "unknown tool profile")
     tools = TOOLS if profile else ()
     config = folder / "home/.prime/agent/settings.json"
@@ -514,14 +524,14 @@ def ask(t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT):
         check(visible_answer is None, "turn already finished")
         if not turns:
             initial = p
-            base = history(t, p, tools, budget=4400)
+            base = history(t, p, tools, budget=4400, depth=depth)
         else:
             cid, args, called = calls[-1]
             reply = feedback(p, cid, args)
             feedbacks.append(reply)
             if called == "mcp_connect" and (catalog := discovered(reply)):
                 specs = (*tools[:2], *catalog)
-                base = history(t, initial, specs, budget=4400)
+                base = history(t, initial, specs, budget=4400, depth=depth)
             steps[-1] += observation(
                 t, called, reply, 6656 - len(base) - len(steps[-1])
             )
@@ -556,7 +566,9 @@ def ask(t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT):
             cap = min(max_tokens, 8192 - len(ids))
             check(cap >= 128, "context full; send a shorter prompt")
             output, stats = generate(ids, cap, False)
-            stats["generation_limit"] = cap
+            stats.update(
+                generation_limit=cap, reasoning_depth=DEPTHS[depth], answer_prefilled=final
+            )
             turns.append(stats)
             stream = handler.server.route_stream if stats.get("route_id") else ""
             if calls and stream:

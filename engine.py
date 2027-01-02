@@ -165,7 +165,10 @@ def run():
     save("status.json", {"state": "staging", "agent": version, "gpu": before})
     report = stage_verify()
     report.update(
-        agent=version, agent_sha=harness.X64, generation_limits=harness.GENERATION_LIMITS
+        agent=version,
+        agent_sha=harness.X64,
+        generation_limits=harness.GENERATION_LIMITS,
+        reasoning_depths=harness.DEPTHS,
     )
     save("status.json", dict(report, state="loading"))
     cmd = [

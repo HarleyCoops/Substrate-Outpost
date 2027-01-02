@@ -14,6 +14,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from common import check, save
+from harness import DEFAULT_DEPTH, DEPTHS
 
 REV = "399030444e0ab0cc8b4e199870fb20b863846f34"
 URL = f"https://raw.githubusercontent.com/fchollet/ARC-AGI/{REV}/data/training/"
@@ -85,7 +86,8 @@ def score(receipt, target):
     }
 
 
-def run(rows, root, ask, limit):
+def run(rows, root, ask, limit, *, depth=DEFAULT_DEPTH):
+    check(depth in DEPTHS, "unknown depth")
     tag = "arc1-" + secrets.token_hex(6)
     folder = root / "experiments" / tag
     folder.mkdir(mode=0o700, parents=True)
@@ -94,6 +96,8 @@ def run(rows, root, ask, limit):
         "revision": REV,
         "split": "training",
         "max_tokens": limit,
+        "depth": depth,
+        "reasoning_depth": DEPTHS[depth],
         "results": results,
     }
     save(folder / "pilot.json", report)
@@ -107,17 +111,32 @@ def run(rows, root, ask, limit):
             "session": f"{tag}-{i}",
             "prompt": text,
             "max_tokens": limit,
+            "depth": depth,
         }
         print(f"Starting ARC training task {name}", flush=True)
         reply = ask(req)
         # Each job gets only the demonstrations, test input and rendering instructions.
         save(folder / f"receipt-{i}.json", reply)
         turns = reply.get("turns", [])
+        check(
+            all(t.get("reasoning_depth") == DEPTHS[depth] for t in turns),
+            "worker did not confirm requested depth",
+        )
+        predictions = sum(t["samples"] for t in turns) if turns else None
+        outcome = score(reply, gold)
+        # A retry or a tool call gets another per-turn ceiling. Count all
+        # samples across the agent request before claiming a within-budget reply.
+        prefilled = any(t["answer_prefilled"] for t in turns) if turns else None
         row = {
             "task": name,
-            **score(reply, gold),
+            **outcome,
             "tool_calls": reply.get("calls"),
-            "predictions": sum(t["samples"] for t in turns) if turns else None,
+            "predictions": predictions,
+            "answer_prefilled": prefilled,
+            "unassisted_in_budget": (
+                outcome["answered"] and predictions is not None
+                and predictions <= limit and not prefilled
+            ),
             "elapsed_s": round(time.monotonic() - start, 2),
             "generations": [t.get("route_id") for t in turns],
         }
@@ -135,8 +154,12 @@ def main():
         "--submit", action="store_true", help="use the existing full-capture worker"
     )
     p.add_argument("--max-tokens", type=int, choices=(1536, 3072), default=3072)
+    p.add_argument("--depth", choices=tuple(DEPTHS), default=DEFAULT_DEPTH)
+    p.add_argument("--task", choices=tuple(TASKS), help="run just this training task")
     args = p.parse_args()
     rows = list(load(args.directory))
+    if args.task:
+        rows = [row for row in rows if row[0] == args.task]
     if not args.submit:
         for name, text, _ in rows:
             print(name, len(text), "prompt characters")
@@ -154,6 +177,10 @@ def main():
         args.max_tokens in state.get("generation_limits", []),
         "worker lacks requested token support",
     )
+    check(
+        state.get("reasoning_depths", {}).get(args.depth) == DEPTHS[args.depth],
+        "worker lacks requested reasoning depth",
+    )
     client = c.SandboxClient(c.APIClient())
     c.check_lease(client, sid, c.worker_name())
     with (root / "submit.lock").open("a") as lock:
@@ -163,6 +190,7 @@ def main():
             root,
             lambda job: c.exchange(client, sid, root, job, interactive=True),
             args.max_tokens,
+            depth=args.depth,
         )
 
 
