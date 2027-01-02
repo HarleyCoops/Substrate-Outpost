@@ -160,7 +160,11 @@ ARM = "855b6eeee5e99a65da34544eed49429c9cbf4bd49e9b56107feec89516bd51d4"
 SYSTEM = """You are Prime Agent running INTELLECT-4 locally on Substrate Outpost. Keep answers concise. Use python_repl for tools. Each call must be one of: print(integer arithmetic), print(open('repo/README.md').read(2000)), print(open('artifacts/file.txt','w').write('literal text')), or import os followed by print(os.listdir('.')). Use relative paths within the workspace only. No shell, network, or other imports. Reuse existing results. Report failures honestly. Finish with a visible answer."""
 
 
-def command(folder, task, port, key, local):
+GENERATION_LIMITS = (1536, 3072)
+DEFAULT_LIMIT = GENERATION_LIMITS[0]
+
+
+def command(folder, task, port, key, local, *, max_tokens=DEFAULT_LIMIT):
     if local:
         check(
             os.environ.get("AGENT_TEST_NS") == "1"
@@ -213,7 +217,7 @@ def command(folder, task, port, key, local):
                         "reasoning": False,
                         "input": ["text"],
                         "contextWindow": 8192,
-                        "maxTokens": 1536,
+                        "maxTokens": max_tokens,
                     }
                 ],
             }
@@ -292,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400, "Invalid or incomplete agent turn")
 
 
-def invoke(folder, task, infer, local=False):
+def invoke(folder, task, infer, local=False, *, max_tokens=DEFAULT_LIMIT):
     folder.mkdir(parents=True, exist_ok=True)
     save_to = folder / "turns" / secrets.token_hex(12)
     save_to.mkdir(parents=True)
@@ -302,7 +306,9 @@ def invoke(folder, task, infer, local=False):
         srv.folder = folder
         srv.route_stream = f"{folder.name}/turns/{save_to.name}/events.jsonl"
         srv.error = None
-        cmd, env, wd = command(folder, task, srv.server_port, srv.key, local)
+        cmd, env, wd = command(
+            folder, task, srv.server_port, srv.key, local, max_tokens=max_tokens
+        )
 
         thread = threading.Thread(target=srv.serve_forever, args=(0.07,), daemon=True)
         thread.start()
@@ -481,9 +487,10 @@ def history(t, p, tools=(), budget=6656):
     return heading + result + [128001]
 
 
-def ask(t, generate, folder, prompt, profile=None):
+def ask(t, generate, folder, prompt, profile=None, *, max_tokens=DEFAULT_LIMIT):
     from outpost_tools import PROFILE, SETTINGS, TOOLS, adapter, discovered
 
+    check(type(max_tokens) is int and max_tokens in GENERATION_LIMITS, "bad generation limit")
     check(profile in (None, PROFILE), "unknown tool profile")
     tools = TOOLS if profile else ()
     config = folder / "home/.prime/agent/settings.json"
@@ -544,9 +551,12 @@ def ask(t, generate, folder, prompt, profile=None):
                     + ids[end:]
                     + prefix
                 )
-            cap = min(1536, 8192 - len(ids))
+            # A longer ceiling applies only to the current request. Preserve
+            # the prompt, the tool feedback and the existing per-slot context.
+            cap = min(max_tokens, 8192 - len(ids))
             check(cap >= 128, "context full; send a shorter prompt")
             output, stats = generate(ids, cap, False)
+            stats["generation_limit"] = cap
             turns.append(stats)
             stream = handler.server.route_stream if stats.get("route_id") else ""
             if calls and stream:
@@ -627,7 +637,7 @@ def ask(t, generate, folder, prompt, profile=None):
                 6656 - len(base) - len(steps[-1]),
             )
 
-    receipt = invoke(folder, prompt, infer)
+    receipt = invoke(folder, prompt, infer, max_tokens=max_tokens)
     rows = [json.loads(l) for l in receipt.pop("events").read_bytes().splitlines()]
     start = [e for e in rows if e["type"] == "tool_execution_start"]
     end = [e for e in rows if e["type"] == "tool_execution_end"]

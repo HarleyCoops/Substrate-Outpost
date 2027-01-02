@@ -164,7 +164,9 @@ def run():
     check("0.10.10" in version, "unexpected Prime Agent version")
     save("status.json", {"state": "staging", "agent": version, "gpu": before})
     report = stage_verify()
-    report.update(agent=version, agent_sha=harness.X64)
+    report.update(
+        agent=version, agent_sha=harness.X64, generation_limits=harness.GENERATION_LIMITS
+    )
     save("status.json", dict(report, state="loading"))
     cmd = [
         "./daemon",

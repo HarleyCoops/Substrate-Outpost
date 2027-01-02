@@ -1,0 +1,170 @@
+"""One first answer on each of the first three public ARC-AGI-1 training tasks."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import secrets
+import sys
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
+from common import check, save
+
+REV = "399030444e0ab0cc8b4e199870fb20b863846f34"
+URL = f"https://raw.githubusercontent.com/fchollet/ARC-AGI/{REV}/data/training/"
+TASKS = {
+    "007bbfb7": "11ca5ce82ff2bf9ee978dd9b52c07b060b44ddb98ceee0deaf462bb09599e3a5",
+    "00d62c1b": "af6a4a252abfeab5982f19cc4f5f649da37516c633fca5a9b0ffc4ab9c9aab7e",
+    "017c7c7b": "d626ec83850d920e98cab6e9da9a0de6af02c90f68091169e7016305e77d9e4b",
+}
+INSTRUCTIONS = """Infer a single transformation from the example input and output grids and apply it to the test input. Each digit 0 through 9 is a color. Preserve leading zeros. Infer the output size from the rule. Give your best answer even if uncertain.
+
+Return only the output grid, with one row of digits per line. Do not add spaces, labels, code fences or explanations."""
+
+
+def load(directory=None):
+    for name, expected in TASKS.items():
+        if directory is None:
+            with urlopen(URL + name + ".json", timeout=30) as response:
+                raw = response.read(100000)
+        else:
+            raw = (directory / (name + ".json")).read_bytes()
+        check(hashlib.sha256(raw).hexdigest() == expected, "wrong ARC input")
+        task = json.loads(raw)
+        (test,) = task["test"]
+        yield name, prompt(task["train"], test["input"]), test["output"]
+
+
+def grid(rows):
+    return "\n".join("".join(map(str, row)) for row in rows)
+
+
+def prompt(train, test_input):
+    examples = [
+        "Input\n" + grid(pair["input"]) + "\nOutput\n" + grid(pair["output"])
+        for pair in train
+    ]
+    return "\n\n".join([INSTRUCTIONS, *examples, "Test input\n" + grid(test_input)])
+
+
+def parse(text):
+    rows = text.strip().splitlines()
+    if not 1 <= len(rows) <= 30 or not 1 <= len(rows[0]) <= 30:
+        return None
+    if any(
+        len(row) != len(rows[0]) or not row.isascii() or not row.isdecimal()
+        for row in rows
+    ):
+        return None
+    return [[int(cell) for cell in row] for row in rows]
+
+
+def score(receipt, target):
+    answer = receipt.get("answer", "") if receipt.get("ok") else ""
+    predicted = parse(answer)
+    return {
+        "answered": bool(answer.strip()),
+        "grid": predicted is not None,
+        "correct": predicted == target,
+        "status": (
+            "error"
+            if not receipt.get("ok")
+            else "empty"
+            if not answer.strip()
+            else "invalid_grid"
+            if predicted is None
+            else "correct"
+            if predicted == target
+            else "wrong"
+        ),
+    }
+
+
+def run(rows, root, ask, limit):
+    tag = "arc1-" + secrets.token_hex(6)
+    folder = root / "experiments" / tag
+    folder.mkdir(mode=0o700, parents=True)
+    results = []
+    report = {
+        "revision": REV,
+        "split": "training",
+        "max_tokens": limit,
+        "results": results,
+    }
+    save(folder / "pilot.json", report)
+    for i, (name, text, gold) in enumerate(rows):
+        check(
+            not any((root / f).exists() for f in ("stop", "released")), "lease stopping"
+        )
+        start = time.monotonic()
+        req = {
+            "action": "ask",
+            "session": f"{tag}-{i}",
+            "prompt": text,
+            "max_tokens": limit,
+        }
+        print(f"Starting ARC training task {name}", flush=True)
+        reply = ask(req)
+        # Each job gets only the demonstrations, test input and rendering instructions.
+        save(folder / f"receipt-{i}.json", reply)
+        turns = reply.get("turns", [])
+        row = {
+            "task": name,
+            **score(reply, gold),
+            "tool_calls": reply.get("calls"),
+            "predictions": sum(t["samples"] for t in turns) if turns else None,
+            "elapsed_s": round(time.monotonic() - start, 2),
+            "generations": [t.get("route_id") for t in turns],
+        }
+        results.append(row)
+        save(folder / "pilot.json", report)
+        print(name, row["status"], row["predictions"], row["elapsed_s"], flush=True)
+    return report
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--directory", type=Path, help="local copy of data/training")
+    p.add_argument(
+        "--submit", action="store_true", help="use the existing full-capture worker"
+    )
+    p.add_argument("--max-tokens", type=int, choices=(1536, 3072), default=3072)
+    args = p.parse_args()
+    rows = list(load(args.directory))
+    if not args.submit:
+        for name, text, _ in rows:
+            print(name, len(text), "prompt characters")
+        print("Inputs verified. No job submitted.")
+        return
+    import controller as c
+
+    root, sid = c.active()
+    state = json.loads((root / "status.json").read_bytes())
+    check(
+        state.get("capture_mode") == "full" and state.get("vector_archive"),
+        "full capture required",
+    )
+    check(
+        args.max_tokens in state.get("generation_limits", []),
+        "worker lacks requested token support",
+    )
+    client = c.SandboxClient(c.APIClient())
+    c.check_lease(client, sid, c.worker_name())
+    with (root / "submit.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        run(
+            rows,
+            root,
+            lambda job: c.exchange(client, sid, root, job, interactive=True),
+            args.max_tokens,
+        )
+
+
+if __name__ == "__main__":
+    main()

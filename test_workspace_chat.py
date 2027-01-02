@@ -146,6 +146,43 @@ class Framing(unittest.TestCase):
 
             return SimpleNamespace(ids=list(text.encode()))
 
+    def test_per_request_generation_ceiling(self):
+        import harness as h
+        import station
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        def generate(ids, cap, fixed):
+            self.assertLessEqual(len(ids) + cap, 8192)
+            seen.append(cap)
+            return [128004, *h.content(t, "Done"), 128005, 128016], {}
+
+        def invoke(folder, prompt, infer, *, max_tokens):
+            requested.append(max_tokens)
+            infer({"messages": [{"role": "system", "content": "rules"},
+                                {"role": "user", "content": prompt}],
+                   "tools": [{"function": {"name": "python_repl"}}]}, None)
+            events = folder / "events"
+            events.write_text("")
+            return {"answer": "Done", "errors": 0, "events": events}
+
+        t, seen, requested = self.Tokens(), [], []
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(h, "invoke", invoke),
+            patch.object(h, "send"),
+        ):
+            job = dict(action="ask", prompt="a")
+            for options in ({"max_tokens": 3072}, {}, {"max_tokens": 3072, "prompt": "a" * 5500}):
+                result = station.handle(Path(tmp), job | options, None, t, generate)
+                self.assertEqual(result["turns"][0]["generation_limit"], seen[-1])
+            self.assertEqual(seen[:2], [3072, 1536])
+            self.assertLess(seen[-1], 3072)
+            self.assertEqual(requested, [3072, 1536, 3072])
+            for bad in [True, -1, 3072.0, 9999, None]:
+                with self.assertRaisesRegex(ValueError, "generation limit"):
+                    station.handle(Path(tmp), job | {"max_tokens": bad}, None, t, generate)
+
     def test_long_history_keeps_final(self):
         import harness as h
 
@@ -210,7 +247,8 @@ class Framing(unittest.TestCase):
             seen.append(list(ids))
             return next(turns), {}
 
-        def invoke(folder, prompt, infer):
+        def invoke(folder, prompt, infer, *, max_tokens):
+            self.assertEqual(max_tokens, 1536)
             p = {
                 "messages": [
                     {"role": "system", "content": "rules"},

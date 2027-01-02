@@ -6,7 +6,7 @@ Outpost runs the complete quantized **INTELLECT-4 284B** model, [Prime Agent](ht
 
 **Preserve the computation before you know what you need to learn from it.** The result may arrive long after the model predicted the decisive token. Outpost saves the activations while the agent works so we can return to that decision once we know the outcome. Our goal is to train on those experiences and test whether a correction survives a new session.
 
-[**Deploy an Outpost**](#operator-quick-start) · [GSM8K pilot](#five-right-answers-two-rejected-calls) · [Run BFCL](#reproduce-the-bfcl-pilot) · [Watch inference](#live-numerical-observation) · [Hardware](#hardware-requirements) · [Keep your traces](#recording-and-persistence) · [Examples](EXAMPLES.md)
+[**Deploy an Outpost**](#operator-quick-start) · [GSM8K pilot](#five-right-answers-two-rejected-calls) · [ARC-AGI-1 pilot](experiments/arc1/) · [Run BFCL](#reproduce-the-bfcl-pilot) · [Watch inference](#live-numerical-observation) · [Hardware](#hardware-requirements) · [Keep your traces](#recording-and-persistence) · [Examples](EXAMPLES.md)
 
 ## Five right answers, two rejected calls
 
